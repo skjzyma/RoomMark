@@ -1,0 +1,6 @@
+{
+  "name": "RoomMark",
+  "description": "QR-Based Inventory Management System for tracking physical room assets, custodianship, and school-year records.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
