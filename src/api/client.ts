@@ -53,6 +53,7 @@ export function setupInitialAdmin(payload: {
 export function loginWithPassword(payload: {
   email: string;
   password: string;
+  expected_role?: 'super_admin' | 'custodian';
 }): Promise<{ token: string; user: Person }> {
   return requestJson('/api/auth/login', null, {
     method: 'POST',
@@ -84,6 +85,10 @@ export function fetchScanSamples(): Promise<{
 
 export function fetchBootstrap(token: string): Promise<RoomMarkDatabase> {
   return requestJson<RoomMarkDatabase>('/api/bootstrap', token);
+}
+
+export function fetchPublicWorkspace(): Promise<RoomMarkDatabase> {
+  return requestJson<RoomMarkDatabase>('/api/public/workspace', null);
 }
 
 export function scanItemCode(
@@ -129,6 +134,29 @@ export function updateRoom(
   });
 }
 
+export function deleteRoom(
+  token: string,
+  roomId: string,
+): Promise<{ deleted: string; deletedItemsCount: number }> {
+  return requestJson<{ deleted: string; deletedItemsCount: number }>(
+    `/api/rooms/${encodeURIComponent(roomId)}`,
+    token,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function uploadItemImage(
+  token: string,
+  dataUrl: string,
+): Promise<{ image_url: string }> {
+  return requestJson<{ image_url: string }>('/api/uploads/item-image', token, {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl }),
+  });
+}
+
 export function createItem(
   token: string,
   payload: {
@@ -136,6 +164,8 @@ export function createItem(
     name: string;
     category: string;
     serial_number: string;
+    quantity: number;
+    image_url?: string;
     status: ItemStatus;
     notes: string;
     code?: string;
@@ -150,18 +180,34 @@ export function createItem(
 export function updateItem(
   token: string,
   itemId: string,
-  payload: {
+  payload: Partial<{
     name: string;
     category: string;
     serial_number: string;
+    quantity: number;
+    image_url: string;
     notes: string;
     room_id: string;
-  },
+    status: ItemStatus;
+  }>,
 ): Promise<Item> {
   return requestJson<Item>(`/api/items/${encodeURIComponent(itemId)}`, token, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+}
+
+export function deleteItem(
+  token: string,
+  itemId: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    `/api/items/${encodeURIComponent(itemId)}`,
+    token,
+    {
+      method: 'DELETE',
+    },
+  );
 }
 
 export function updateItemStatus(
@@ -188,7 +234,7 @@ export function createPerson(
     full_name: string;
     email: string;
     role: 'super_admin' | 'custodian';
-    password: string;
+    password?: string;
     is_active: boolean;
   },
 ): Promise<Person> {
@@ -206,6 +252,7 @@ export function updatePerson(
     email?: string;
     role?: 'super_admin' | 'custodian';
     password?: string;
+    clear_password?: boolean;
     is_active?: boolean;
   },
 ): Promise<Person> {

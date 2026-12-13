@@ -5,13 +5,19 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
+  canAddItemToRoom,
+  canClearPersonPassword,
+  canCreateRoom,
   canDeletePerson,
   canEditItemStatus,
-  canManageStructure,
+  canManageItem,
+  canManageRoom,
   generateNextItemCode,
+  isSafeItemImageUrl,
   isValidItemStatus,
   parseScannedCode,
   validateAccountInput,
+  validateItemQuantity,
 } from './src/shared/roommarkRules';
 import type { ActiveActor, Item, Room, SchoolYear, StatusLog } from './src/shared/types';
 import {
@@ -24,7 +30,12 @@ import {
   verifySessionToken,
   type ServerPerson,
 } from './src/server/auth';
-import { loadDatabase, saveDatabase } from './src/server/store';
+import {
+  mimeTypeForUploadFilename,
+  parseImageDataUrl,
+  resolveSafeUploadPath,
+} from './src/server/imageUpload';
+import { getUploadsDir, loadDatabase, saveDatabase } from './src/server/store';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -71,9 +82,30 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function cleanupUnreferencedUpload(
+  items: Item[],
+  imageUrl: string | undefined,
+): void {
+  if (!imageUrl || !imageUrl.startsWith('/api/uploads/')) {
+    return;
+  }
+  if (items.some((item) => item.image_url === imageUrl)) {
+    return;
+  }
+  const filename = imageUrl.slice('/api/uploads/'.length);
+  const safePath = resolveSafeUploadPath(getUploadsDir(), filename);
+  if (safePath && fs.existsSync(safePath)) {
+    try {
+      fs.unlinkSync(safePath);
+    } catch {
+      // Ignore cleanup failure for missing/locked files
+    }
+  }
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '6mb' }));
 
   loadDatabase();
 
@@ -156,7 +188,11 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, expected_role } = req.body as {
+      email?: string;
+      password?: string;
+      expected_role?: string;
+    };
     const cleanEmail = email?.trim().toLowerCase() || '';
     if (!cleanEmail || !password) {
       return res.status(400).json({ error: 'Email and password are required.' });
@@ -182,8 +218,8 @@ async function startServer() {
       return res.status(401).json({
         error:
           person.role === 'super_admin'
-            ? 'Super Admin password is not set yet. Complete first-run setup first.'
-            : 'Login password has not been set for this custodian yet. Ask a Super Admin to set a password.',
+            ? 'Login password is not set for this Super Admin account yet.'
+            : 'Login password has not been set for this custodian yet. Ask a Super Admin to enable login for this account.',
       });
     } else {
       verified = verifyPassword(password, person.password_hash);
@@ -191,6 +227,17 @@ async function startServer() {
 
     if (!verified) {
       return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    if (
+      (expected_role === 'super_admin' || expected_role === 'custodian') &&
+      person.role !== expected_role
+    ) {
+      const actualLabel = person.role === 'super_admin' ? 'Super Admin' : 'Custodian';
+      const expectedLabel = expected_role === 'super_admin' ? 'Super Admin' : 'Custodian';
+      return res.status(403).json({
+        error: `This account is registered as a ${actualLabel}, not a ${expectedLabel}. Switch "Login as" to ${actualLabel} or Any role.`,
+      });
     }
 
     person.last_login_at = new Date().toISOString();
@@ -284,6 +331,28 @@ async function startServer() {
       schoolYear,
       custodian: custodian ? toPublicPerson(custodian) : undefined,
       logs,
+    });
+  });
+
+  /* ------------------ Optional-Login Read-Only Workspace ------------------ */
+
+  app.get('/api/public/workspace', (_req, res) => {
+    const db = loadDatabase();
+    res.json({
+      school_years: db.school_years,
+      // Strip emails and auth metadata for unauthenticated read-only viewing
+      persons: db.persons.map((p) => ({
+        id: p.id,
+        full_name: p.full_name,
+        email: '',
+        role: p.role,
+        is_active: p.is_active !== false,
+        has_password: false,
+        last_login_at: null,
+      })),
+      rooms: db.rooms,
+      items: db.items,
+      status_logs: db.status_logs,
     });
   });
 
@@ -386,12 +455,13 @@ async function startServer() {
       is_active?: boolean;
     };
 
+    const cleanPassword = typeof password === 'string' ? password : '';
     const validationError = validateAccountInput({
       full_name,
       email,
       role,
-      password,
-      requirePassword: true,
+      password: cleanPassword,
+      requirePassword: false,
     });
     if (validationError) {
       return res.status(400).json({ error: validationError });
@@ -409,7 +479,7 @@ async function startServer() {
       email: cleanEmail,
       role: role === 'super_admin' ? 'super_admin' : 'custodian',
       is_active: is_active !== false,
-      password_hash: hashPassword(password!),
+      password_hash: cleanPassword ? hashPassword(cleanPassword) : null,
       last_login_at: null,
     };
     db.persons.push(person);
@@ -429,11 +499,12 @@ async function startServer() {
       return res.status(404).json({ error: 'Account not found.' });
     }
 
-    const { full_name, email, role, password, is_active } = req.body as {
+    const { full_name, email, role, password, clear_password, is_active } = req.body as {
       full_name?: string;
       email?: string;
       role?: 'super_admin' | 'custodian';
       password?: string;
+      clear_password?: boolean;
       is_active?: boolean;
     };
 
@@ -446,7 +517,7 @@ async function startServer() {
       full_name: nextName,
       email: nextEmail,
       role: nextRole,
-      password,
+      password: clear_password ? undefined : password,
       requirePassword: false,
     });
     if (validationError) {
@@ -478,11 +549,27 @@ async function startServer() {
       }
     }
 
+    if (clear_password) {
+      const clearCheck = canClearPersonPassword(
+        toPublicPerson(person),
+        actor.id,
+        db.persons.map(toPublicPerson),
+        Boolean((process.env.ADMIN_PASSCODE || '').trim()),
+      );
+      if (!clearCheck.allowed) {
+        return res.status(400).json({
+          error: clearCheck.reason || 'Cannot remove login password for this account.',
+        });
+      }
+    }
+
     person.full_name = nextName.trim();
     person.email = cleanEmail;
     person.role = nextRole;
     person.is_active = nextActive;
-    if (password && password.length >= 6) {
+    if (clear_password) {
+      person.password_hash = null;
+    } else if (password && password.length >= 6) {
       person.password_hash = hashPassword(password);
     }
 
@@ -538,9 +625,12 @@ async function startServer() {
       db.school_years.find((sy) => sy.id === school_year_id) ||
       db.school_years.find((sy) => sy.is_current);
 
-    if (!targetSy || !canManageStructure(actor, targetSy)) {
+    if (!targetSy || !canCreateRoom(actor, targetSy)) {
       return res.status(403).json({
-        error: 'Only Super Admin can create rooms in the active school year.',
+        error:
+          targetSy && !targetSy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only Super Admin or Custodians can create rooms in the active school year.',
       });
     }
 
@@ -550,9 +640,16 @@ async function startServer() {
       });
     }
 
-    const cleanPersonId =
+    let cleanPersonId =
       typeof person_in_charge_id === 'string' ? person_in_charge_id.trim() : '';
-    if (cleanPersonId) {
+    if (actor.role === 'custodian') {
+      if (cleanPersonId && cleanPersonId !== actor.id) {
+        return res.status(403).json({
+          error: 'Custodians can only create rooms assigned to themselves.',
+        });
+      }
+      cleanPersonId = actor.id;
+    } else if (cleanPersonId) {
       const custodian = db.persons.find((p) => p.id === cleanPersonId);
       if (!custodian) {
         return res.status(400).json({ error: 'Selected Person-in-Charge was not found.' });
@@ -582,9 +679,12 @@ async function startServer() {
       return res.status(404).json({ error: 'Room not found.' });
     }
     const sy = db.school_years.find((s) => s.id === room.school_year_id);
-    if (!canManageStructure(actor, sy)) {
+    if (!canManageRoom(actor, room, sy)) {
       return res.status(403).json({
-        error: 'Only Super Admin can edit rooms in the active school year.',
+        error:
+          sy && !sy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only the assigned Custodian for this room or a Super Admin can edit it.',
       });
     }
 
@@ -595,12 +695,16 @@ async function startServer() {
     if (building !== undefined && !building.trim()) {
       return res.status(400).json({ error: 'Building/location cannot be empty.' });
     }
-    if (name) room.name = name.trim();
-    if (building?.trim()) room.building = building.trim();
     if (person_in_charge_id !== undefined) {
       const cleanPersonId =
         typeof person_in_charge_id === 'string' ? person_in_charge_id.trim() : '';
-      if (!cleanPersonId) {
+      if (actor.role !== 'super_admin') {
+        if (cleanPersonId !== room.person_in_charge_id) {
+          return res.status(403).json({
+            error: 'Only Super Admin can reassign a room to a different custodian.',
+          });
+        }
+      } else if (!cleanPersonId) {
         room.person_in_charge_id = '';
       } else {
         const person = db.persons.find((p) => p.id === cleanPersonId);
@@ -611,8 +715,85 @@ async function startServer() {
       }
     }
 
+    if (name) room.name = name.trim();
+    if (building?.trim()) room.building = building.trim();
+
     saveDatabase(db);
     return res.json(room);
+  });
+
+  app.delete('/api/rooms/:id', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const db = loadDatabase();
+    const roomIndex = db.rooms.findIndex((r) => r.id === req.params.id);
+    if (roomIndex === -1) {
+      return res.status(404).json({ error: 'Room not found.' });
+    }
+
+    const room = db.rooms[roomIndex];
+    const sy = db.school_years.find((s) => s.id === room.school_year_id);
+    if (!canManageRoom(actor, room, sy)) {
+      return res.status(403).json({
+        error:
+          sy && !sy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only the assigned Custodian for this room or a Super Admin can delete it.',
+      });
+    }
+
+    const removedItems = db.items.filter((i) => i.room_id === room.id);
+    const removedItemIds = new Set(removedItems.map((i) => i.id));
+    const removedImageUrls = new Set(
+      removedItems.map((i) => i.image_url).filter((url): url is string => Boolean(url)),
+    );
+    db.rooms.splice(roomIndex, 1);
+    if (removedItemIds.size > 0) {
+      db.items = db.items.filter((i) => !removedItemIds.has(i.id));
+      db.status_logs = db.status_logs.filter((l) => !removedItemIds.has(l.item_id));
+      for (const imgUrl of removedImageUrls) {
+        cleanupUnreferencedUpload(db.items, imgUrl);
+      }
+    }
+
+    saveDatabase(db);
+    return res.json({ deleted: room.id, deletedItemsCount: removedItemIds.size });
+  });
+
+  /* --------------------------- Item Image Uploads --------------------------- */
+
+  app.post('/api/uploads/item-image', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor || (actor.role !== 'super_admin' && actor.role !== 'custodian')) {
+      return res.status(401).json({ error: 'Authentication required to upload item images.' });
+    }
+
+    const parsed = parseImageDataUrl((req.body as { dataUrl?: unknown })?.dataUrl);
+    if ('error' in parsed) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    const filename = `${makeId('img')}.${parsed.ext}`;
+    const targetPath = resolveSafeUploadPath(getUploadsDir(), filename);
+    if (!targetPath) {
+      return res.status(400).json({ error: 'Invalid upload destination.' });
+    }
+
+    fs.writeFileSync(targetPath, parsed.buffer);
+    return res.status(201).json({ image_url: `/api/uploads/${filename}` });
+  });
+
+  app.get('/api/uploads/:filename', (req, res) => {
+    const safePath = resolveSafeUploadPath(getUploadsDir(), req.params.filename || '');
+    if (!safePath || !fs.existsSync(safePath)) {
+      return res.status(404).json({ error: 'Image not found.' });
+    }
+    res.setHeader('Content-Type', mimeTypeForUploadFilename(safePath));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(safePath);
   });
 
   /* ------------------------------- Items CRUD ------------------------------- */
@@ -623,11 +804,23 @@ async function startServer() {
       return res.status(401).json({ error: 'Authentication required.' });
     }
     const db = loadDatabase();
-    const { room_id, name, category, serial_number, status, notes, code } = req.body as {
+    const {
+      room_id,
+      name,
+      category,
+      serial_number,
+      quantity,
+      image_url,
+      status,
+      notes,
+      code,
+    } = req.body as {
       room_id?: string;
       name?: string;
       category?: string;
       serial_number?: string;
+      quantity?: unknown;
+      image_url?: string;
       status?: string;
       notes?: string;
       code?: string;
@@ -638,14 +831,28 @@ async function startServer() {
       return res.status(400).json({ error: 'Valid room is required.' });
     }
     const sy = db.school_years.find((s) => s.id === room.school_year_id);
-    if (!canManageStructure(actor, sy)) {
+    if (!canAddItemToRoom(actor, room, sy)) {
       return res.status(403).json({
-        error: 'Only Super Admin can register new items in the active school year.',
+        error:
+          sy && !sy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only the assigned Custodian for this room or a Super Admin can register new items here.',
       });
     }
 
     if (!name?.trim() || !category?.trim()) {
       return res.status(400).json({ error: 'Item name and category are required.' });
+    }
+
+    const qtyCheck =
+      quantity === undefined ? { valid: true as const, value: 1 } : validateItemQuantity(quantity);
+    if (!qtyCheck.valid) {
+      return res.status(400).json({ error: qtyCheck.error });
+    }
+
+    const cleanImageUrl = typeof image_url === 'string' ? image_url.trim() : '';
+    if (!isSafeItemImageUrl(cleanImageUrl)) {
+      return res.status(400).json({ error: 'Invalid item image reference.' });
     }
 
     const resolvedStatus = status && isValidItemStatus(status) ? status : 'Available';
@@ -663,6 +870,8 @@ async function startServer() {
       name: name.trim(),
       category: category.trim(),
       serial_number: serial_number?.trim() || '—',
+      quantity: qtyCheck.value,
+      image_url: cleanImageUrl,
       status: resolvedStatus,
       notes: notes?.trim() || '',
       qr_code_value: resolvedCode,
@@ -677,7 +886,11 @@ async function startServer() {
       old_status: null,
       new_status: resolvedStatus,
       timestamp: now,
-      notes: notes?.trim() ? `Registered: ${notes.trim()}` : 'Initial asset registration.',
+      notes: notes?.trim()
+        ? `Registered: ${notes.trim()}`
+        : qtyCheck.value !== 1
+          ? `Initial asset registration (Qty: ${qtyCheck.value}).`
+          : 'Initial asset registration.',
     };
 
     db.items.unshift(newItem);
@@ -696,29 +909,146 @@ async function startServer() {
     if (!item) {
       return res.status(404).json({ error: 'Item not found.' });
     }
-    const room = db.rooms.find((r) => r.id === item.room_id);
-    const sy = room ? db.school_years.find((s) => s.id === room.school_year_id) : undefined;
-    if (!canManageStructure(actor, sy)) {
+    const currentRoom = db.rooms.find((r) => r.id === item.room_id);
+    const currentSy = currentRoom
+      ? db.school_years.find((s) => s.id === currentRoom.school_year_id)
+      : undefined;
+
+    if (!canManageItem(actor, currentRoom, currentSy)) {
       return res.status(403).json({
-        error: 'Only Super Admin can edit item master details in the active school year.',
+        error:
+          currentSy && !currentSy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only the assigned Custodian for this room or a Super Admin can edit this item.',
       });
     }
 
-    const { name, category, serial_number, notes, room_id } = req.body as Partial<Item>;
+    const {
+      name,
+      category,
+      serial_number,
+      quantity,
+      image_url,
+      notes,
+      room_id,
+      status,
+    } = req.body as Partial<{
+      name: string;
+      category: string;
+      serial_number: string;
+      quantity: unknown;
+      image_url: string;
+      notes: string;
+      room_id: string;
+      status: string;
+    }>;
+
     if (name !== undefined && !name.trim()) {
       return res.status(400).json({ error: 'Item name cannot be empty.' });
     }
-    if (name) item.name = name.trim();
-    if (category?.trim()) item.category = category.trim();
-    if (serial_number !== undefined) item.serial_number = serial_number.trim() || '—';
-    if (notes !== undefined) item.notes = notes.trim();
-    if (room_id && db.rooms.some((r) => r.id === room_id)) {
-      item.room_id = room_id;
+    if (category !== undefined && !category.trim()) {
+      return res.status(400).json({ error: 'Category cannot be empty.' });
     }
-    item.updated_at = new Date().toISOString();
+
+    let nextQuantity: number | undefined;
+    if (quantity !== undefined) {
+      const qtyCheck = validateItemQuantity(quantity);
+      if (!qtyCheck.valid) {
+        return res.status(400).json({ error: qtyCheck.error });
+      }
+      nextQuantity = qtyCheck.value;
+    }
+
+    let nextImageUrl: string | undefined;
+    if (image_url !== undefined) {
+      const trimmedImage = typeof image_url === 'string' ? image_url.trim() : '';
+      if (!isSafeItemImageUrl(trimmedImage)) {
+        return res.status(400).json({ error: 'Invalid item image reference.' });
+      }
+      nextImageUrl = trimmedImage;
+    }
+
+    if (status !== undefined && !isValidItemStatus(status)) {
+      return res.status(400).json({ error: 'Valid item status is required.' });
+    }
+
+    if (room_id !== undefined && room_id !== item.room_id) {
+      const targetRoom = db.rooms.find((r) => r.id === room_id);
+      if (!targetRoom) {
+        return res.status(400).json({ error: 'Selected destination room does not exist.' });
+      }
+      const targetSy = db.school_years.find((s) => s.id === targetRoom.school_year_id);
+      if (!canManageItem(actor, targetRoom, targetSy)) {
+        return res.status(403).json({
+          error: 'You can only move items into rooms assigned to you in the active school year.',
+        });
+      }
+      item.room_id = targetRoom.id;
+    }
+
+    const now = new Date().toISOString();
+    const oldImageUrl = item.image_url;
+    const oldStatus = item.status;
+
+    if (name !== undefined) item.name = name.trim();
+    if (category !== undefined) item.category = category.trim();
+    if (serial_number !== undefined) item.serial_number = serial_number.trim() || '—';
+    if (nextQuantity !== undefined) item.quantity = nextQuantity;
+    if (nextImageUrl !== undefined) item.image_url = nextImageUrl;
+    if (notes !== undefined) item.notes = notes.trim();
+    if (status !== undefined && isValidItemStatus(status) && status !== oldStatus) {
+      item.status = status;
+      db.status_logs.unshift({
+        id: makeId('log'),
+        item_id: item.id,
+        changed_by_id: actor.id,
+        changed_by_name: actor.full_name,
+        old_status: oldStatus,
+        new_status: status,
+        timestamp: now,
+        notes: `Status changed to ${status} via item edit.`,
+      });
+    }
+    item.updated_at = now;
+
+    if (oldImageUrl && oldImageUrl !== item.image_url) {
+      cleanupUnreferencedUpload(db.items, oldImageUrl);
+    }
 
     saveDatabase(db);
     return res.json(item);
+  });
+
+  app.delete('/api/items/:id', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const db = loadDatabase();
+    const itemIndex = db.items.findIndex((i) => i.id === req.params.id);
+    if (itemIndex === -1) {
+      return res.status(404).json({ error: 'Item not found.' });
+    }
+
+    const item = db.items[itemIndex];
+    const room = db.rooms.find((r) => r.id === item.room_id);
+    const sy = room ? db.school_years.find((s) => s.id === room.school_year_id) : undefined;
+
+    if (!canManageItem(actor, room, sy)) {
+      return res.status(403).json({
+        error:
+          sy && !sy.is_current
+            ? 'Closed historical school years are read-only.'
+            : 'Only the assigned Custodian for this room or a Super Admin can delete this item.',
+      });
+    }
+
+    db.items.splice(itemIndex, 1);
+    db.status_logs = db.status_logs.filter((l) => l.item_id !== item.id);
+    cleanupUnreferencedUpload(db.items, item.image_url);
+
+    saveDatabase(db);
+    return res.json({ deleted: item.id });
   });
 
   app.post('/api/items/:id/status', (req, res) => {

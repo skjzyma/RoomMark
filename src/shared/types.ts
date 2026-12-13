@@ -1,4 +1,4 @@
-export type UserRole = 'super_admin' | 'custodian' | 'scanner';
+export type UserRole = 'super_admin' | 'custodian' | 'scanner' | 'guest';
 
 export type ItemStatus =
   | 'Available'
@@ -63,6 +63,8 @@ export interface Item {
   name: string;
   category: string;
   serial_number: string;
+  quantity: number;
+  image_url?: string;
   status: ItemStatus;
   notes: string;
   qr_code_value: string;
@@ -97,6 +99,7 @@ export interface ActiveActor {
 
 export interface InventoryHealthSummary {
   total: number;
+  itemRecords?: number;
   available: number;
   inUse: number;
   needsMaintenance: number;

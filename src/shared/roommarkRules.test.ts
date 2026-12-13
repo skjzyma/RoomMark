@@ -1,15 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canActorAddItemsInRooms,
+  canAddItemToRoom,
+  canClearPersonPassword,
+  canCreateRoom,
   canDeletePerson,
   canEditItemStatus,
+  canManageItem,
+  canManageRoom,
   canManageStructure,
   canViewRoom,
   computeInventoryHealth,
   generateNextItemCode,
   isAttentionStatus,
+  isSafeItemImageUrl,
+  normalizeItemQuantity,
   parseScannedCode,
   validateAccountInput,
+  validateItemQuantity,
 } from './roommarkRules';
 import { createSeedDatabase } from '../server/seedData';
 import type { ActiveActor, Item, Person, Room, SchoolYear } from './types';
@@ -60,6 +69,13 @@ const publicScanner: ActiveActor = {
   role: 'scanner',
 };
 
+const guestViewer: ActiveActor = {
+  id: 'guest',
+  full_name: 'Guest Viewer',
+  email: '',
+  role: 'guest',
+};
+
 const roomA: Room = {
   id: 'room-conf-a',
   school_year_id: 'sy-2026-1',
@@ -106,6 +122,7 @@ test('Inventory health computes totals, attention count, and operational rate ac
       name: 'TV',
       category: 'Electronics',
       serial_number: 'SN-1',
+      quantity: 1,
       status: 'Available',
       notes: '',
       qr_code_value: 'RM-1001',
@@ -118,6 +135,7 @@ test('Inventory health computes totals, attention count, and operational rate ac
       name: 'Table',
       category: 'Furniture',
       serial_number: '—',
+      quantity: 2,
       status: 'In Use',
       notes: '',
       qr_code_value: 'RM-1002',
@@ -130,6 +148,7 @@ test('Inventory health computes totals, attention count, and operational rate ac
       name: 'Projector',
       category: 'Electronics',
       serial_number: 'SN-3',
+      quantity: 1,
       status: 'Needs Maintenance',
       notes: '',
       qr_code_value: 'RM-1003',
@@ -142,6 +161,7 @@ test('Inventory health computes totals, attention count, and operational rate ac
       name: 'Chair',
       category: 'Furniture',
       serial_number: '—',
+      quantity: 4,
       status: 'Broken',
       notes: '',
       qr_code_value: 'RM-1004',
@@ -150,14 +170,15 @@ test('Inventory health computes totals, attention count, and operational rate ac
   ];
 
   const health = computeInventoryHealth(sampleItems);
-  assert.equal(health.total, 4);
+  assert.equal(health.total, 8);
+  assert.equal(health.itemRecords, 4);
   assert.equal(health.available, 1);
-  assert.equal(health.inUse, 1);
+  assert.equal(health.inUse, 2);
   assert.equal(health.needsMaintenance, 1);
-  assert.equal(health.broken, 1);
+  assert.equal(health.broken, 4);
   assert.equal(health.missing, 0);
-  assert.equal(health.needsAttention, 2);
-  assert.equal(health.operationalRate, 50);
+  assert.equal(health.needsAttention, 5);
+  assert.equal(health.operationalRate, 38);
   assert.equal(isAttentionStatus('Needs Maintenance'), true);
   assert.equal(isAttentionStatus('Available'), false);
   assert.equal(generateNextItemCode(sampleItems), 'RM-1005');
@@ -286,4 +307,159 @@ test('Seed database has zero initial custodians and all rooms unassigned; unassi
   assert.equal(canViewRoom(custodianAna, unassignedRoom), false);
   assert.equal(canEditItemStatus(custodianAna, unassignedRoom, activeYear), false);
   assert.equal(canEditItemStatus(superAdmin, unassignedRoom, activeYear), true);
+});
+
+test('RBAC: Custodians can add items only to their assigned active-year rooms', () => {
+  const roomB: Room = {
+    id: 'room-lab-2',
+    school_year_id: activeYear.id,
+    person_in_charge_id: custodianCarlo.id,
+    name: 'Computer Lab 2',
+    building: 'IT Building',
+  };
+  const unassignedRoom: Room = {
+    id: 'room-unassigned',
+    school_year_id: activeYear.id,
+    person_in_charge_id: '',
+    name: 'Library',
+    building: 'Main Building',
+  };
+  const closedRoomAna: Room = {
+    id: 'room-closed-ana',
+    school_year_id: closedYear.id,
+    person_in_charge_id: custodianAna.id,
+    name: 'Old Conference Room',
+    building: 'Main Building',
+  };
+
+  assert.equal(canAddItemToRoom(custodianAna, roomA, activeYear), true);
+  assert.equal(canAddItemToRoom(custodianAna, roomB, activeYear), false);
+  assert.equal(canAddItemToRoom(custodianAna, unassignedRoom, activeYear), false);
+  assert.equal(canAddItemToRoom(custodianAna, closedRoomAna, closedYear), false);
+  assert.equal(canAddItemToRoom(superAdmin, roomB, activeYear), true);
+  assert.equal(canAddItemToRoom(publicScanner, roomA, activeYear), false);
+
+  assert.equal(canActorAddItemsInRooms(custodianAna, [roomA, roomB], activeYear), true);
+  assert.equal(canActorAddItemsInRooms(custodianAna, [roomB, unassignedRoom], activeYear), false);
+  assert.equal(canActorAddItemsInRooms(custodianAna, [closedRoomAna], closedYear), false);
+  assert.equal(canActorAddItemsInRooms(superAdmin, [], activeYear), true);
+});
+
+test('RBAC: Super Admin and Custodians have room CRUD scoped to active school year and ownership', () => {
+  const roomB: Room = {
+    id: 'room-lab-2',
+    school_year_id: activeYear.id,
+    person_in_charge_id: custodianCarlo.id,
+    name: 'Computer Lab 2',
+    building: 'IT Building',
+  };
+  const unassignedRoom: Room = {
+    id: 'room-unassigned',
+    school_year_id: activeYear.id,
+    person_in_charge_id: '',
+    name: 'Library',
+    building: 'Main Building',
+  };
+  const closedRoomAna: Room = {
+    id: 'room-closed-ana',
+    school_year_id: closedYear.id,
+    person_in_charge_id: custodianAna.id,
+    name: 'Old Conference Room',
+    building: 'Main Building',
+  };
+
+  assert.equal(canCreateRoom(superAdmin, activeYear), true);
+  assert.equal(canCreateRoom(custodianAna, activeYear), true);
+  assert.equal(canCreateRoom(publicScanner, activeYear), false);
+  assert.equal(canCreateRoom(superAdmin, closedYear), false);
+  assert.equal(canCreateRoom(custodianAna, closedYear), false);
+
+  assert.equal(canManageRoom(superAdmin, roomA, activeYear), true);
+  assert.equal(canManageRoom(superAdmin, unassignedRoom, activeYear), true);
+  assert.equal(canManageRoom(custodianAna, roomA, activeYear), true);
+  assert.equal(canManageRoom(custodianAna, roomB, activeYear), false);
+  assert.equal(canManageRoom(custodianAna, unassignedRoom, activeYear), false);
+  assert.equal(canManageRoom(custodianAna, closedRoomAna, closedYear), false);
+  assert.equal(canManageRoom(superAdmin, closedRoomAna, closedYear), false);
+  assert.equal(canManageRoom(publicScanner, roomA, activeYear), false);
+});
+
+test('RBAC & validation: Item CRUD, quantity validation, and safe image URL checks', () => {
+  const roomB: Room = {
+    id: 'room-lab-2',
+    school_year_id: activeYear.id,
+    person_in_charge_id: custodianCarlo.id,
+    name: 'Computer Lab 2',
+    building: 'IT Building',
+  };
+  const closedRoomAna: Room = {
+    id: 'room-closed-ana',
+    school_year_id: closedYear.id,
+    person_in_charge_id: custodianAna.id,
+    name: 'Old Conference Room',
+    building: 'Main Building',
+  };
+
+  assert.equal(canManageItem(superAdmin, roomA, activeYear), true);
+  assert.equal(canManageItem(superAdmin, roomB, activeYear), true);
+  assert.equal(canManageItem(custodianAna, roomA, activeYear), true);
+  assert.equal(canManageItem(custodianAna, roomB, activeYear), false);
+  assert.equal(canManageItem(custodianAna, closedRoomAna, closedYear), false);
+  assert.equal(canManageItem(superAdmin, closedRoomAna, closedYear), false);
+  assert.equal(canManageItem(publicScanner, roomA, activeYear), false);
+
+  assert.deepEqual(validateItemQuantity(0), { valid: true, value: 0 });
+  assert.deepEqual(validateItemQuantity(12), { valid: true, value: 12 });
+  assert.deepEqual(validateItemQuantity('25'), { valid: true, value: 25 });
+  assert.equal(validateItemQuantity(-1).valid, false);
+  assert.equal(validateItemQuantity(1.5).valid, false);
+  assert.equal(validateItemQuantity('').valid, false);
+  assert.equal(normalizeItemQuantity(0), 0);
+  assert.equal(normalizeItemQuantity(undefined), 1);
+
+  assert.equal(isSafeItemImageUrl(''), true);
+  assert.equal(isSafeItemImageUrl('/api/uploads/img-abc123.png'), true);
+  assert.equal(isSafeItemImageUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeItemImageUrl('https://evil.example/a.png'), false);
+  assert.equal(isSafeItemImageUrl('/api/uploads/../secret.png'), false);
+});
+
+test('Optional login: Guest viewer can browse rooms read-only without mutation access, and canClearPersonPassword guards last admin login', () => {
+  assert.equal(canViewRoom(guestViewer, roomA), true);
+  assert.equal(canCreateRoom(guestViewer, activeYear), false);
+  assert.equal(canManageRoom(guestViewer, roomA, activeYear), false);
+  assert.equal(canManageItem(guestViewer, roomA, activeYear), false);
+  assert.equal(canEditItemStatus(guestViewer, roomA, activeYear), false);
+  assert.equal(canManageStructure(guestViewer, activeYear), false);
+  assert.equal(canActorAddItemsInRooms(guestViewer, [roomA], activeYear), false);
+
+  const adminA: Person = {
+    id: 'person-admin',
+    full_name: 'Primary Admin',
+    email: 'admin@stivalencia.edu.ph',
+    role: 'super_admin',
+    is_active: true,
+    has_password: true,
+  };
+  const adminB: Person = {
+    id: 'person-admin-2',
+    full_name: 'Backup Admin',
+    email: 'admin2@stivalencia.edu.ph',
+    role: 'super_admin',
+    is_active: true,
+    has_password: true,
+  };
+  const custodian: Person = {
+    id: 'person-cust',
+    full_name: 'Custodian User',
+    email: 'cust@stivalencia.edu.ph',
+    role: 'custodian',
+    is_active: true,
+    has_password: true,
+  };
+
+  assert.equal(canClearPersonPassword(adminA, 'person-admin', [adminA, adminB]).allowed, false);
+  assert.equal(canClearPersonPassword(adminA, 'person-admin-2', [adminA]).allowed, false);
+  assert.equal(canClearPersonPassword(adminA, 'person-admin-2', [adminA, adminB]).allowed, true);
+  assert.equal(canClearPersonPassword(custodian, 'person-admin', [adminA, custodian]).allowed, true);
 });

@@ -28,8 +28,35 @@ export function canManageStructure(actor: ActiveActor, schoolYear?: SchoolYear):
   return true;
 }
 
-export function canViewRoom(actor: ActiveActor, room: Room): boolean {
+export function canCreateRoom(actor: ActiveActor, schoolYear?: SchoolYear): boolean {
+  if (schoolYear && !schoolYear.is_current) {
+    return false;
+  }
+  return actor.role === 'super_admin' || actor.role === 'custodian';
+}
+
+export function canManageRoom(
+  actor: ActiveActor,
+  room: Room | undefined,
+  schoolYear?: SchoolYear,
+): boolean {
+  if (!room) {
+    return false;
+  }
+  if (schoolYear && !schoolYear.is_current) {
+    return false;
+  }
   if (actor.role === 'super_admin') {
+    return true;
+  }
+  if (actor.role === 'custodian') {
+    return room.person_in_charge_id === actor.id;
+  }
+  return false;
+}
+
+export function canViewRoom(actor: ActiveActor, room: Room): boolean {
+  if (actor.role === 'super_admin' || actor.role === 'guest') {
     return true;
   }
   if (actor.role === 'custodian') {
@@ -59,6 +86,92 @@ export function canEditItemStatus(
   return false;
 }
 
+export const MAX_ITEM_QUANTITY = 100000;
+
+export function normalizeItemQuantity(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_ITEM_QUANTITY) {
+    return value;
+  }
+  return 1;
+}
+
+export function validateItemQuantity(
+  value: unknown,
+): { valid: true; value: number } | { valid: false; error: string } {
+  if (value === undefined || value === null || value === '') {
+    return { valid: false, error: 'Quantity is required.' };
+  }
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^-?\d+$/.test(value.trim())
+        ? Number.parseInt(value.trim(), 10)
+        : Number.NaN;
+  if (!Number.isInteger(num) || num < 0 || num > MAX_ITEM_QUANTITY) {
+    return {
+      valid: false,
+      error: `Quantity must be a whole number between 0 and ${MAX_ITEM_QUANTITY.toLocaleString()}.`,
+    };
+  }
+  return { valid: true, value: num };
+}
+
+export function isSafeItemImageUrl(url: string | undefined | null): boolean {
+  if (!url) {
+    return true;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return true;
+  }
+  return /^\/api\/uploads\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/.test(trimmed);
+}
+
+export function canManageItem(
+  actor: ActiveActor,
+  room: Room | undefined,
+  schoolYear?: SchoolYear,
+): boolean {
+  if (!room) {
+    return false;
+  }
+  if (schoolYear && !schoolYear.is_current) {
+    return false;
+  }
+  if (actor.role === 'super_admin') {
+    return true;
+  }
+  if (actor.role === 'custodian') {
+    return room.person_in_charge_id === actor.id;
+  }
+  return false;
+}
+
+export function canAddItemToRoom(
+  actor: ActiveActor,
+  room: Room | undefined,
+  schoolYear?: SchoolYear,
+): boolean {
+  return canManageItem(actor, room, schoolYear);
+}
+
+export function canActorAddItemsInRooms(
+  actor: ActiveActor,
+  rooms: Room[],
+  schoolYear?: SchoolYear,
+): boolean {
+  if (schoolYear && !schoolYear.is_current) {
+    return false;
+  }
+  if (actor.role === 'super_admin') {
+    return true;
+  }
+  if (actor.role === 'custodian') {
+    return rooms.some((r) => r.person_in_charge_id === actor.id);
+  }
+  return false;
+}
+
 export function computeInventoryHealth(items: Item[]): InventoryHealthSummary {
   let available = 0;
   let inUse = 0;
@@ -67,32 +180,34 @@ export function computeInventoryHealth(items: Item[]): InventoryHealthSummary {
   let missing = 0;
 
   for (const item of items) {
+    const qty = normalizeItemQuantity(item.quantity);
     switch (item.status) {
       case 'Available':
-        available += 1;
+        available += qty;
         break;
       case 'In Use':
-        inUse += 1;
+        inUse += qty;
         break;
       case 'Needs Maintenance':
-        needsMaintenance += 1;
+        needsMaintenance += qty;
         break;
       case 'Broken':
-        broken += 1;
+        broken += qty;
         break;
       case 'Missing':
-        missing += 1;
+        missing += qty;
         break;
     }
   }
 
-  const total = items.length;
+  const total = available + inUse + needsMaintenance + broken + missing;
   const needsAttention = needsMaintenance + broken + missing;
   const operationalRate =
     total === 0 ? 100 : Math.round(((available + inUse) / total) * 100);
 
   return {
     total,
+    itemRecords: items.length,
     available,
     inUse,
     needsMaintenance,
@@ -228,6 +343,38 @@ export function canDeletePerson(
       allowed: false,
       reason: `Cannot delete ${target.full_name} while assigned to ${assignedRooms.length} active room(s). Reassign their rooms first.`,
     };
+  }
+
+  return { allowed: true };
+}
+
+export function canClearPersonPassword(
+  target: Person,
+  currentActorId: string,
+  allPersons: Person[],
+  hasEnvAdminPasscode = false,
+): { allowed: boolean; reason?: string } {
+  if (target.id === currentActorId) {
+    return {
+      allowed: false,
+      reason: 'You cannot remove the login password from the account you are currently signed in with.',
+    };
+  }
+
+  if (target.role === 'super_admin' && target.is_active !== false && !hasEnvAdminPasscode) {
+    const otherActiveAdminsWithPassword = allPersons.filter(
+      (p) =>
+        p.id !== target.id &&
+        p.role === 'super_admin' &&
+        p.is_active !== false &&
+        Boolean(p.has_password),
+    );
+    if (otherActiveAdminsWithPassword.length === 0) {
+      return {
+        allowed: false,
+        reason: 'At least one active Super Admin account must keep a login password.',
+      };
+    }
   }
 
   return { allowed: true };

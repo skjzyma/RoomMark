@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, Check, Download, KeyRound, Pencil, Plus, Printer, Search, Shield, Trash2, UserCheck, X } from 'lucide-react';
-import { computeInventoryHealth, formatShortTimestamp } from '../shared/roommarkRules';
+import {
+  computeInventoryHealth,
+  formatShortTimestamp,
+  normalizeItemQuantity,
+} from '../shared/roommarkRules';
 import type {
   ActiveActor,
   Item,
@@ -48,6 +52,7 @@ export function ReportsView({
       'Item Name',
       'Category',
       'Serial Number',
+      'Quantity',
       'Status',
       'Notes',
       'Updated At',
@@ -66,6 +71,7 @@ export function ReportsView({
         item.name,
         item.category,
         item.serial_number,
+        normalizeItemQuantity(item.quantity),
         item.status,
         item.notes,
         item.updated_at,
@@ -210,7 +216,7 @@ interface UsersRolesViewProps {
     full_name: string;
     email: string;
     role: 'super_admin' | 'custodian';
-    password: string;
+    password?: string;
     is_active: boolean;
   }) => Promise<void>;
   onUpdatePerson: (
@@ -220,6 +226,7 @@ interface UsersRolesViewProps {
       email: string;
       role: 'super_admin' | 'custodian';
       password?: string;
+      clear_password?: boolean;
       is_active: boolean;
     },
   ) => Promise<void>;
@@ -244,6 +251,7 @@ export function UsersRolesView({
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'custodian' | 'super_admin'>('custodian');
+  const [enableLogin, setEnableLogin] = useState(true);
   const [password, setPassword] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [createError, setCreateError] = useState('');
@@ -256,6 +264,7 @@ export function UsersRolesView({
   const [editEmail, setEditEmail] = useState('');
   const [editRole, setEditRole] = useState<'custodian' | 'super_admin'>('custodian');
   const [editPassword, setEditPassword] = useState('');
+  const [editClearPassword, setEditClearPassword] = useState(false);
   const [editActive, setEditActive] = useState(true);
   const [editError, setEditError] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -300,8 +309,8 @@ export function UsersRolesView({
       setCreateError('Full name and institutional email are required.');
       return;
     }
-    if (password.length < 6) {
-      setCreateError('Password must be at least 6 characters long.');
+    if (enableLogin && password.length < 6) {
+      setCreateError('Password must be at least 6 characters long (or uncheck login password to make login optional).');
       return;
     }
 
@@ -311,17 +320,22 @@ export function UsersRolesView({
         full_name: fullName.trim(),
         email: email.trim(),
         role,
-        password,
+        password: enableLogin ? password : undefined,
         is_active: isActive,
       });
-      setCreateSuccess(`Created login for ${fullName.trim()}.`);
+      setCreateSuccess(
+        enableLogin
+          ? `Created login for ${fullName.trim()}.`
+          : `Added ${fullName.trim()} (optional login not configured).`,
+      );
       setFullName('');
       setEmail('');
       setPassword('');
       setRole('custodian');
+      setEnableLogin(true);
       setIsActive(true);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Unable to create login account.');
+      setCreateError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setCreating(false);
     }
@@ -334,6 +348,7 @@ export function UsersRolesView({
     setEditRole(person.role);
     setEditActive(person.is_active !== false);
     setEditPassword('');
+    setEditClearPassword(false);
     setEditError('');
   }
 
@@ -344,7 +359,7 @@ export function UsersRolesView({
       setEditError('Full name and email are required.');
       return;
     }
-    if (editPassword && editPassword.length < 6) {
+    if (!editClearPassword && editPassword && editPassword.length < 6) {
       setEditError('New password must be at least 6 characters long.');
       return;
     }
@@ -357,7 +372,8 @@ export function UsersRolesView({
         email: editEmail.trim(),
         role: editRole,
         is_active: editActive,
-        password: editPassword ? editPassword : undefined,
+        clear_password: editClearPassword || undefined,
+        password: !editClearPassword && editPassword ? editPassword : undefined,
       });
       setEditingPerson(null);
     } catch (err) {
@@ -562,7 +578,7 @@ export function UsersRolesView({
 
                       <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className={person.has_password ? 'text-slate-600' : 'text-amber-700 font-medium'}>
-                          {person.has_password ? 'Password configured' : 'Password not set yet'}
+                          {person.has_password ? 'Login enabled (password set)' : 'Login optional (no password)'}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>
@@ -611,9 +627,9 @@ export function UsersRolesView({
         </div>
 
         <div className="p-6 bg-white border border-slate-200 rounded-xl">
-          <h2 className="text-base font-semibold text-slate-900">Create login account</h2>
+          <h2 className="text-base font-semibold text-slate-900">Add staff / login account</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Register a new Super Admin or Custodian credential.
+            Register a Super Admin or Custodian. Setting a login password is optional.
           </p>
 
           <form onSubmit={handleCreateSubmit} className="mt-4 space-y-4">
@@ -685,19 +701,43 @@ export function UsersRolesView({
               </select>
             </div>
 
-            <div>
-              <label htmlFor="new-user-password" className="block text-xs font-medium text-slate-700 mb-1">
-                Initial password (min 6 characters)
+            <div className="space-y-2.5 pt-1">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  id="new-user-enable-login"
+                  type="checkbox"
+                  checked={enableLogin}
+                  onChange={(e) => {
+                    setEnableLogin(e.target.checked);
+                    if (!e.target.checked) {
+                      setPassword('');
+                    }
+                  }}
+                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>Set login password (optional)</span>
               </label>
-              <input
-                id="new-user-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Set login password"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                required
-              />
+
+              {enableLogin ? (
+                <div>
+                  <label htmlFor="new-user-password" className="block text-xs font-medium text-slate-700 mb-1">
+                    Initial password (min 6 characters)
+                  </label>
+                  <input
+                    id="new-user-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Set login password"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    required
+                  />
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                  No password will be set. This person can still be assigned to rooms and given login credentials later.
+                </p>
+              )}
             </div>
 
             <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
@@ -707,7 +747,7 @@ export function UsersRolesView({
                 onChange={(e) => setIsActive(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
               />
-              <span>Account active (allow sign-in)</span>
+              <span>Account active (allow sign-in when password is set)</span>
             </label>
 
             <button
@@ -716,7 +756,7 @@ export function UsersRolesView({
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>{creating ? 'Creating...' : 'Create login'}</span>
+              <span>{creating ? 'Creating...' : enableLogin ? 'Create login' : 'Add account'}</span>
             </button>
           </form>
         </div>
@@ -801,11 +841,15 @@ export function UsersRolesView({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="edit-user-password" className="block text-xs font-medium text-slate-700 mb-1">
+              <div className="space-y-2.5">
+                <label htmlFor="edit-user-password" className="block text-xs font-medium text-slate-700">
                   <span className="inline-flex items-center gap-1">
                     <KeyRound className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                    <span>Set / reset password (leave blank to keep current)</span>
+                    <span>
+                      {editingPerson.has_password
+                        ? 'Reset password (leave blank to keep current)'
+                        : 'Set optional login password (min 6 chars)'}
+                    </span>
                   </span>
                 </label>
                 <input
@@ -813,9 +857,29 @@ export function UsersRolesView({
                   type="password"
                   value={editPassword}
                   onChange={(e) => setEditPassword(e.target.value)}
-                  placeholder="Enter new password (min 6 chars)"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  disabled={editClearPassword}
+                  placeholder={
+                    editClearPassword
+                      ? 'Login password will be removed'
+                      : 'Enter new password (min 6 chars)'
+                  }
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
+                {editingPerson.has_password && editingPerson.id !== actor.id && (
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      id="edit-user-clear-password"
+                      type="checkbox"
+                      checked={editClearPassword}
+                      onChange={(e) => {
+                        setEditClearPassword(e.target.checked);
+                        if (e.target.checked) setEditPassword('');
+                      }}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                    />
+                    <span>Remove login password (make login optional)</span>
+                  </label>
+                )}
               </div>
 
               <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">

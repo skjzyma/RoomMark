@@ -1,13 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeItemQuantity } from '../shared/roommarkRules';
 import { createSeedDatabase, type ServerRoomMarkDatabase } from './seedData';
 
 const DATA_DIR = process.env.ROOMMARK_DATA_DIR
   ? path.resolve(process.env.ROOMMARK_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'roommark.json');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 
 let memoryCache: ServerRoomMarkDatabase | null = null;
+
+export function getUploadsDir(): string {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+  return UPLOADS_DIR;
+}
 
 export function loadDatabase(): ServerRoomMarkDatabase {
   if (memoryCache) {
@@ -35,6 +44,11 @@ export function loadDatabase(): ServerRoomMarkDatabase {
           is_active: p.is_active !== false,
           password_hash: p.password_hash ?? null,
           last_login_at: p.last_login_at ?? null,
+        }));
+        parsed.items = parsed.items.map((item) => ({
+          ...item,
+          quantity: normalizeItemQuantity(item.quantity),
+          image_url: typeof item.image_url === 'string' ? item.image_url : '',
         }));
         memoryCache = parsed;
         return memoryCache;

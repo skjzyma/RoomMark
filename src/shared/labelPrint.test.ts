@@ -47,6 +47,7 @@ test('buildPrintableLabelSheetHtml applies paper size, label size, and escaped f
       name: 'Samsung "55" TV',
       category: 'Electronics',
       serial_number: 'SN-1',
+      quantity: 1,
       status: 'Available',
       notes: '',
       qr_code_value: 'RM-1005',

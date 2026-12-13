@@ -21,9 +21,12 @@ import {
   createPerson,
   createRoom,
   createSchoolYear,
+  deleteItem,
   deletePerson,
+  deleteRoom,
   fetchAuthStatus,
   fetchBootstrap,
+  fetchPublicWorkspace,
   fetchScanSamples,
   loginWithPassword,
   logoutSession,
@@ -33,19 +36,31 @@ import {
   updateItemStatus,
   updatePerson,
   updateRoom,
+  uploadItemImage,
 } from './api/client';
 import { ReportsView, SchoolYearsView, UsersRolesView } from './components/AdminViews';
 import { AuthView, type AuthMode } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
 import { InventoryView } from './components/InventoryView';
 import { ItemDetailView } from './components/ItemDetailView';
-import { ChangePasswordModal, ItemFormModal, RoomFormModal } from './components/Modals';
+import {
+  ChangePasswordModal,
+  DeleteItemModal,
+  DeleteRoomModal,
+  ItemFormModal,
+  RoomFormModal,
+} from './components/Modals';
 import { QrLabelsView } from './components/QrLabelsView';
 import { RoomDetailView } from './components/RoomDetailView';
 import { RoomsView } from './components/RoomsView';
 import { ScanView } from './components/ScanView';
 import {
+  canActorAddItemsInRooms,
+  canAddItemToRoom,
+  canCreateRoom,
   canEditItemStatus,
+  canManageItem,
+  canManageRoom,
   canManageStructure,
   canViewRoom,
   generateNextItemCode,
@@ -89,6 +104,7 @@ export default function App() {
   const [adminSetupRequired, setAdminSetupRequired] = useState<boolean>(false);
   const [authInitialMode, setAuthInitialMode] = useState<AuthMode>('setup');
   const [publicScannerOpen, setPublicScannerOpen] = useState<boolean>(false);
+  const [guestWorkspaceOpen, setGuestWorkspaceOpen] = useState<boolean>(false);
   const [sampleScanItems, setSampleScanItems] = useState<Item[]>([]);
 
   const [db, setDb] = useState<RoomMarkDatabase | null>(null);
@@ -107,13 +123,23 @@ export default function App() {
   // Modals
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
+  const [deletingRoom, setDeletingRoom] = useState<Room | null>(null);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
+  const [deletingItem, setDeletingItem] = useState<Item | null>(null);
   const [defaultModalRoomId, setDefaultModalRoomId] = useState<string | undefined>(undefined);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   const actor: ActiveActor = useMemo(() => {
     if (!currentUser) {
+      if (guestWorkspaceOpen) {
+        return {
+          id: 'guest',
+          full_name: 'Guest Viewer',
+          email: '',
+          role: 'guest',
+        };
+      }
       return {
         id: 'scanner',
         full_name: 'Public Scanner',
@@ -127,7 +153,7 @@ export default function App() {
       email: currentUser.email,
       role: currentUser.role,
     };
-  }, [currentUser]);
+  }, [currentUser, guestWorkspaceOpen]);
 
   const reloadWorkspace = useCallback(
     async (token: string) => {
@@ -149,6 +175,23 @@ export default function App() {
     [],
   );
 
+  const loadPublicWorkspace = useCallback(async () => {
+    const data = await fetchPublicWorkspace();
+    setDb(data);
+    setLoadError('');
+    setSelectedSchoolYearId((prev) => {
+      if (prev && data.school_years.some((sy) => sy.id === prev)) {
+        return prev;
+      }
+      return (
+        data.school_years.find((sy) => sy.is_current)?.id ||
+        data.school_years[0]?.id ||
+        ''
+      );
+    });
+    return data;
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     async function init() {
@@ -167,6 +210,8 @@ export default function App() {
             name: s.name,
             category: '',
             serial_number: '',
+            quantity: 1,
+            image_url: '',
             status: 'Available',
             notes: '',
             qr_code_value: s.code,
@@ -221,6 +266,7 @@ export default function App() {
     setCurrentUser(user);
     setAdminSetupRequired(false);
     setPublicScannerOpen(false);
+    setGuestWorkspaceOpen(false);
     await reloadWorkspace(token);
     setView('dashboard');
   }
@@ -234,12 +280,20 @@ export default function App() {
     setSelectedItemId(null);
     setScannedResult(null);
     setPublicScannerOpen(false);
+    setGuestWorkspaceOpen(false);
     setAuthInitialMode('login');
     setView('dashboard');
     const statusRes = await fetchAuthStatus(null).catch(() => null);
     if (statusRes) {
       setAdminSetupRequired(statusRes.adminSetupRequired);
     }
+  }
+
+  function openSignInScreen(mode: AuthMode = adminSetupRequired ? 'setup' : 'login') {
+    setMobileMenuOpen(false);
+    setAuthInitialMode(mode);
+    setPublicScannerOpen(false);
+    setGuestWorkspaceOpen(false);
   }
 
   // Derived collections when authenticated
@@ -456,8 +510,8 @@ export default function App() {
     );
   }
 
-  // Unauthenticated Public Scanner View
-  if (!authToken || !currentUser) {
+  // Unauthenticated / Optional-Login Gate (Public Scanner or Auth Card)
+  if ((!authToken || !currentUser) && !guestWorkspaceOpen) {
     if (publicScannerOpen) {
       return (
         <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -471,10 +525,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => {
-                setAuthInitialMode('login');
-                setPublicScannerOpen(false);
-              }}
+              onClick={() => openSignInScreen('login')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
             >
               <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
@@ -491,26 +542,20 @@ export default function App() {
                 schoolYear={scannedResult?.schoolYear}
                 custodian={scannedResult?.custodian}
                 logs={scannedResult?.logs || []}
-                canManageStructure={false}
+                canManageItem={false}
                 canEditStatus={false}
                 backLabel="Back to scanner"
                 onBack={() => setView('scan')}
                 onEditItem={() => {}}
                 onPrintQrLabel={() => {}}
                 onUpdateStatus={async () => {}}
-                onRequestSignIn={() => {
-                  setAuthInitialMode('login');
-                  setPublicScannerOpen(false);
-                }}
+                onRequestSignIn={() => openSignInScreen('login')}
               />
             ) : (
               <ScanView
                 sampleItems={sampleScanItems}
                 onLookupCode={handleLookupCode}
-                onRequestSignIn={() => {
-                  setAuthInitialMode('login');
-                  setPublicScannerOpen(false);
-                }}
+                onRequestSignIn={() => openSignInScreen('login')}
               />
             )}
           </main>
@@ -522,6 +567,14 @@ export default function App() {
       <AuthView
         adminSetupRequired={adminSetupRequired}
         initialMode={authInitialMode}
+        canReturnToWorkspace={Boolean(db)}
+        onReturnToWorkspace={() => setGuestWorkspaceOpen(true)}
+        onContinueWithoutLogin={async () => {
+          await loadPublicWorkspace();
+          setPublicScannerOpen(false);
+          setView('dashboard');
+          setGuestWorkspaceOpen(true);
+        }}
         onSetupAdmin={async (data) => {
           const res = await setupInitialAdmin(data);
           await handleCompleteAuth(res.token, res.user);
@@ -630,24 +683,45 @@ export default function App() {
         </div>
 
         <div className="p-4 border-t border-slate-800 text-xs text-slate-400 space-y-2">
-          <div>
-            <div className="font-medium text-slate-200 truncate">{actor.full_name}</div>
-            <div className="mt-0.5">
-              {actor.role === 'super_admin'
-                ? 'Super Admin · Full access'
-                : 'Custodian · Assigned rooms'}
-            </div>
-          </div>
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setChangePasswordOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors"
-            >
-              <KeyRound className="w-3 h-3" aria-hidden="true" />
-              <span>Password</span>
-            </button>
-          </div>
+          {currentUser ? (
+            <>
+              <div>
+                <div className="font-medium text-slate-200 truncate">{actor.full_name}</div>
+                <div className="mt-0.5">
+                  {actor.role === 'super_admin'
+                    ? 'Super Admin · Full access'
+                    : 'Custodian · Assigned rooms'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors"
+                >
+                  <KeyRound className="w-3 h-3" aria-hidden="true" />
+                  <span>Password</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <div className="font-medium text-slate-200 truncate">Guest Viewer</div>
+                <div className="mt-0.5">Optional login · Read-only</div>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openSignInScreen(adminSetupRequired ? 'setup' : 'login')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors"
+                >
+                  <LogIn className="w-3 h-3" aria-hidden="true" />
+                  <span>Sign in</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </aside>
 
@@ -686,20 +760,41 @@ export default function App() {
               ))}
             </select>
 
-            <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
-              <span className="font-semibold text-slate-900">{currentUser.full_name}</span>
-              <span aria-hidden="true">·</span>
-              <span>{currentUser.role === 'super_admin' ? 'Super Admin' : 'Custodian'}</span>
-            </div>
+            {currentUser ? (
+              <>
+                <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
+                  <span className="font-semibold text-slate-900">{currentUser.full_name}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{currentUser.role === 'super_admin' ? 'Super Admin' : 'Custodian'}</span>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-              <span>Sign out</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="hidden md:flex items-center gap-2 text-xs text-slate-600">
+                  <span className="font-semibold text-slate-900">Guest</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Read-only</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => openSignInScreen(adminSetupRequired ? 'setup' : 'login')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap"
+                >
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign in</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -711,7 +806,7 @@ export default function App() {
               rooms={visibleRooms}
               items={visibleItems}
               allRoomsMap={allRoomsMap}
-              canAddItems={canModifyCurrentStructure}
+              canAddItems={canActorAddItemsInRooms(actor, visibleRooms, activeSchoolYear)}
               onNavigate={(dest) => navigateTo(dest)}
               onOpenItem={openItem}
               onOpenAddItem={() => {
@@ -719,6 +814,11 @@ export default function App() {
                 setDefaultModalRoomId(visibleRooms[0]?.id);
                 setItemModalOpen(true);
               }}
+              onRequestSignIn={
+                actor.role === 'guest'
+                  ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
+                  : undefined
+              }
             />
           )}
 
@@ -729,13 +829,25 @@ export default function App() {
               rooms={visibleRooms}
               items={visibleItems}
               personsMap={personsMap}
-              canManageRooms={canModifyCurrentStructure}
+              canManageRooms={canCreateRoom(actor, activeSchoolYear)}
+              canManageRoomItem={(room) =>
+                canManageRoom(actor, room, schoolYearsMap.get(room.school_year_id))
+              }
               onOpenRoom={openRoom}
               onOpenAddRoom={() => {
                 setEditingRoom(null);
                 setRoomModalOpen(true);
               }}
-              onOpenAddCustodian={() => navigateTo('users')}
+              onEditRoom={(room) => {
+                setEditingRoom(room);
+                setRoomModalOpen(true);
+              }}
+              onDeleteRoom={(room) => {
+                setDeletingRoom(room);
+              }}
+              onOpenAddCustodian={
+                actor.role === 'super_admin' ? () => navigateTo('users') : undefined
+              }
             />
           )}
 
@@ -750,8 +862,18 @@ export default function App() {
               logs={db.status_logs.filter((l) =>
                 db.items.some((i) => i.id === l.item_id && i.room_id === selectedRoom.id),
               )}
-              canManageStructure={canManageStructure(
+              canManageRoom={canManageRoom(
                 actor,
+                selectedRoom,
+                schoolYearsMap.get(selectedRoom.school_year_id),
+              )}
+              canReassignCustodian={canManageStructure(
+                actor,
+                schoolYearsMap.get(selectedRoom.school_year_id),
+              )}
+              canAddItems={canAddItemToRoom(
+                actor,
+                selectedRoom,
                 schoolYearsMap.get(selectedRoom.school_year_id),
               )}
               backLabel={previousView === 'users' ? 'Back to Users & roles' : 'All rooms'}
@@ -760,10 +882,26 @@ export default function App() {
                 setEditingRoom(selectedRoom);
                 setRoomModalOpen(true);
               }}
+              onDeleteRoom={() => {
+                setDeletingRoom(selectedRoom);
+              }}
               onAddItem={() => {
                 setEditingItem(null);
                 setDefaultModalRoomId(selectedRoom.id);
                 setItemModalOpen(true);
+              }}
+              onEditItem={(item) => {
+                setEditingItem(item);
+                setDefaultModalRoomId(item.room_id);
+                setItemModalOpen(true);
+              }}
+              onDeleteItem={(item) => {
+                setDeletingItem(item);
+              }}
+              onUpdateQuantity={async (item, nextQuantity) => {
+                if (!authToken) return;
+                await updateItem(authToken, item.id, { quantity: nextQuantity });
+                await reloadWorkspace(authToken);
               }}
               onOpenItem={openItem}
               onGenerateQrLabels={openQrLabelsWithItems}
@@ -776,12 +914,33 @@ export default function App() {
               rooms={visibleRooms}
               items={visibleItems}
               allRoomsMap={allRoomsMap}
-              canAddItems={canModifyCurrentStructure}
+              canAddItems={canActorAddItemsInRooms(actor, visibleRooms, activeSchoolYear)}
+              canManageItem={(item) => {
+                const room = allRoomsMap.get(item.room_id);
+                return canManageItem(
+                  actor,
+                  room,
+                  room ? schoolYearsMap.get(room.school_year_id) : undefined,
+                );
+              }}
               onOpenItem={openItem}
-              onAddItem={() => {
+              onAddItem={(preferredRoomId) => {
                 setEditingItem(null);
-                setDefaultModalRoomId(visibleRooms[0]?.id);
+                setDefaultModalRoomId(preferredRoomId || visibleRooms[0]?.id);
                 setItemModalOpen(true);
+              }}
+              onEditItem={(item) => {
+                setEditingItem(item);
+                setDefaultModalRoomId(item.room_id);
+                setItemModalOpen(true);
+              }}
+              onDeleteItem={(item) => {
+                setDeletingItem(item);
+              }}
+              onUpdateQuantity={async (item, nextQuantity) => {
+                if (!authToken) return;
+                await updateItem(authToken, item.id, { quantity: nextQuantity });
+                await reloadWorkspace(authToken);
               }}
               onGenerateQrLabels={openQrLabelsWithItems}
             />
@@ -814,7 +973,7 @@ export default function App() {
                 schoolYear={itemSy}
                 custodian={itemCustodian}
                 logs={itemLogs}
-                canManageStructure={canManageStructure(actor, itemSy)}
+                canManageItem={canManageItem(actor, itemRoom, itemSy)}
                 canEditStatus={canEditItemStatus(actor, itemRoom, itemSy)}
                 backLabel={
                   canGoBackToRoom
@@ -839,8 +998,22 @@ export default function App() {
                   setDefaultModalRoomId(selectedItem.room_id);
                   setItemModalOpen(true);
                 }}
+                onDeleteItem={() => {
+                  setDeletingItem(selectedItem);
+                }}
+                onUpdateQuantity={async (nextQuantity) => {
+                  if (!authToken) return;
+                  const updated = await updateItem(authToken, selectedItem.id, {
+                    quantity: nextQuantity,
+                  });
+                  await reloadWorkspace(authToken);
+                  if (scannedResult && scannedResult.item.id === selectedItem.id) {
+                    setScannedResult({ ...scannedResult, item: updated });
+                  }
+                }}
                 onPrintQrLabel={() => openQrLabelsWithItems([selectedItem.id])}
                 onUpdateStatus={async (newStatus: ItemStatus, notes: string) => {
+                  if (!authToken) return;
                   const res = await updateItemStatus(authToken, selectedItem.id, {
                     status: newStatus,
                     notes,
@@ -854,6 +1027,11 @@ export default function App() {
                     });
                   }
                 }}
+                onRequestSignIn={
+                  !currentUser
+                    ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
+                    : undefined
+                }
               />
             );
           })()}
@@ -868,6 +1046,11 @@ export default function App() {
                   i.code === 'RM-6001',
               )}
               onLookupCode={handleLookupCode}
+              onRequestSignIn={
+                !currentUser
+                  ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
+                  : undefined
+              }
             />
           )}
 
@@ -890,7 +1073,7 @@ export default function App() {
             />
           )}
 
-          {view === 'users' && actor.role === 'super_admin' && (
+          {view === 'users' && authToken && currentUser && actor.role === 'super_admin' && (
             <UsersRolesView
               actor={actor}
               persons={db.persons}
@@ -919,7 +1102,7 @@ export default function App() {
             />
           )}
 
-          {view === 'school-years' && actor.role === 'super_admin' && (
+          {view === 'school-years' && authToken && currentUser && actor.role === 'super_admin' && (
             <SchoolYearsView
               actor={actor}
               schoolYears={db.school_years}
@@ -945,8 +1128,9 @@ export default function App() {
       </div>
 
       {/* Create / Edit Room Modal */}
-      {roomModalOpen && (
+      {roomModalOpen && authToken && currentUser && (
         <RoomFormModal
+          actor={actor}
           initialRoom={editingRoom}
           persons={db.persons}
           schoolYearName={activeSchoolYear.name}
@@ -954,11 +1138,15 @@ export default function App() {
             setRoomModalOpen(false);
             setEditingRoom(null);
           }}
-          onManageCustodians={() => {
-            setRoomModalOpen(false);
-            setEditingRoom(null);
-            navigateTo('users');
-          }}
+          onManageCustodians={
+            actor.role === 'super_admin'
+              ? () => {
+                  setRoomModalOpen(false);
+                  setEditingRoom(null);
+                  navigateTo('users');
+                }
+              : undefined
+          }
           onSave={async (data) => {
             if (editingRoom) {
               await updateRoom(authToken, editingRoom.id, data);
@@ -973,26 +1161,64 @@ export default function App() {
         />
       )}
 
+      {/* Delete Room Confirmation Modal */}
+      {deletingRoom && authToken && currentUser && (
+        <DeleteRoomModal
+          room={deletingRoom}
+          itemsCount={db.items.filter((i) => i.room_id === deletingRoom.id).length}
+          onClose={() => setDeletingRoom(null)}
+          onConfirmDelete={async () => {
+            const deletedId = deletingRoom.id;
+            await deleteRoom(authToken, deletedId);
+            if (selectedRoomId === deletedId) {
+              setSelectedRoomId(null);
+              if (view === 'room-detail') {
+                setView('rooms');
+              }
+            }
+            await reloadWorkspace(authToken);
+          }}
+        />
+      )}
+
       {/* Create / Edit Item Modal */}
-      {itemModalOpen && (
+      {itemModalOpen && authToken && currentUser && (
         <ItemFormModal
           initialItem={editingItem}
-          rooms={schoolYearRooms}
+          rooms={visibleRooms}
           defaultRoomId={defaultModalRoomId}
           suggestedCode={generateNextItemCode(db.items)}
           onClose={() => {
             setItemModalOpen(false);
             setEditingItem(null);
           }}
+          onUploadImage={async (dataUrl) => {
+            const res = await uploadItemImage(authToken, dataUrl);
+            return res.image_url;
+          }}
           onSave={async (data) => {
             if (editingItem) {
-              await updateItem(authToken, editingItem.id, {
+              const updated = await updateItem(authToken, editingItem.id, {
                 name: data.name,
                 category: data.category,
                 serial_number: data.serial_number,
+                quantity: data.quantity,
+                image_url: data.image_url,
+                status: data.status,
                 notes: data.notes,
                 room_id: data.room_id,
               });
+              if (scannedResult && scannedResult.item.id === editingItem.id) {
+                const updatedRoom = allRoomsMap.get(updated.room_id) || scannedResult.room;
+                setScannedResult({
+                  ...scannedResult,
+                  item: updated,
+                  room: updatedRoom,
+                  custodian: updatedRoom
+                    ? personsMap.get(updatedRoom.person_in_charge_id) || scannedResult.custodian
+                    : scannedResult.custodian,
+                });
+              }
             } else {
               await createItem(authToken, data);
             }
@@ -1001,8 +1227,32 @@ export default function App() {
         />
       )}
 
+      {/* Delete Item Confirmation Modal */}
+      {deletingItem && authToken && currentUser && (
+        <DeleteItemModal
+          item={deletingItem}
+          roomName={allRoomsMap.get(deletingItem.room_id)?.name}
+          logsCount={db.status_logs.filter((l) => l.item_id === deletingItem.id).length}
+          onClose={() => setDeletingItem(null)}
+          onConfirmDelete={async () => {
+            const deletedId = deletingItem.id;
+            await deleteItem(authToken, deletedId);
+            if (selectedItemId === deletedId) {
+              setSelectedItemId(null);
+              if (scannedResult?.item.id === deletedId) {
+                setScannedResult(null);
+              }
+              if (view === 'item-detail') {
+                setView(previousView === 'room-detail' && selectedRoomId ? 'room-detail' : 'inventory');
+              }
+            }
+            await reloadWorkspace(authToken);
+          }}
+        />
+      )}
+
       {/* Change Own Password Modal */}
-      {changePasswordOpen && (
+      {changePasswordOpen && authToken && currentUser && (
         <ChangePasswordModal
           userEmail={currentUser.email}
           onClose={() => setChangePasswordOpen(false)}

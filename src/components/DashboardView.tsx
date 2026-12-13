@@ -1,6 +1,12 @@
-import { ArrowRight, ArrowUpRight, Plus, QrCode } from 'lucide-react';
-import { computeInventoryHealth, formatShortTimestamp, isAttentionStatus } from '../shared/roommarkRules';
+import { ArrowRight, ArrowUpRight, LogIn, Plus, QrCode } from 'lucide-react';
+import {
+  computeInventoryHealth,
+  formatShortTimestamp,
+  isAttentionStatus,
+  normalizeItemQuantity,
+} from '../shared/roommarkRules';
 import type { ActiveActor, Item, Room, SchoolYear } from '../shared/types';
+import { ItemThumbnail } from './ItemThumbnail';
 import { StatusBadge } from './StatusBadge';
 
 interface DashboardViewProps {
@@ -13,6 +19,7 @@ interface DashboardViewProps {
   onNavigate: (view: 'rooms' | 'inventory' | 'scan' | 'qr-labels' | 'school-years') => void;
   onOpenItem: (itemId: string) => void;
   onOpenAddItem: () => void;
+  onRequestSignIn?: () => void;
 }
 
 export function DashboardView({
@@ -25,6 +32,7 @@ export function DashboardView({
   onNavigate,
   onOpenItem,
   onOpenAddItem,
+  onRequestSignIn,
 }: DashboardViewProps) {
   const health = computeInventoryHealth(items);
   const buildingsCount = new Set(rooms.map((r) => r.building.split('-')[0].trim())).size;
@@ -93,6 +101,20 @@ export function DashboardView({
             <span>View school years</span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
+        )}
+
+        {actor.role === 'guest' && onRequestSignIn && (
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs text-slate-500">Read-only guest view (login optional)</span>
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Sign in</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -325,6 +347,7 @@ export function DashboardView({
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 px-6">Item / ID</th>
                   <th className="py-3 px-4">Room</th>
+                  <th className="py-3 px-4">Qty</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Last updated</th>
                   <th className="py-3 px-6 text-right">Action</th>
@@ -336,10 +359,18 @@ export function DashboardView({
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3.5 px-6">
-                        <div className="font-medium text-slate-900">{item.name}</div>
-                        <div className="text-xs font-mono text-slate-500">{item.code}</div>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ItemThumbnail src={item.image_url} alt={item.name} size="sm" />
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-900 truncate">{item.name}</div>
+                            <div className="text-xs font-mono text-slate-500">{item.code}</div>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-slate-600">{room?.name || 'Unassigned'}</td>
+                      <td className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                        {normalizeItemQuantity(item.quantity)}
+                      </td>
                       <td className="py-3.5 px-4">
                         <StatusBadge status={item.status} />
                       </td>

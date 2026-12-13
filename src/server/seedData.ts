@@ -10,7 +10,9 @@ export interface ServerRoomMarkDatabase {
 }
 
 export function createSeedDatabase(): ServerRoomMarkDatabase {
-  return {
+  const seedRaw: Omit<ServerRoomMarkDatabase, 'items'> & {
+    items: Omit<Item, 'quantity' | 'image_url'>[];
+  } = {
     school_years: [
       {
         id: 'sy-2026-1',
@@ -574,5 +576,14 @@ export function createSeedDatabase(): ServerRoomMarkDatabase {
         notes: 'Missing from circulation desk during closing inventory check.',
       },
     ],
+  };
+
+  return {
+    ...seedRaw,
+    items: seedRaw.items.map((item) => ({
+      ...item,
+      quantity: 1,
+      image_url: '',
+    })),
   };
 }
