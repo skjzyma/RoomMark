@@ -82,12 +82,35 @@ export interface StatusLog {
   notes: string;
 }
 
+export type FeedbackType = 'problem' | 'feedback';
+export type FeedbackStatus = 'Open' | 'In Review' | 'Resolved';
+
+export const FEEDBACK_STATUSES: FeedbackStatus[] = ['Open', 'In Review', 'Resolved'];
+
+export interface FeedbackReport {
+  id: string;
+  type: FeedbackType;
+  subject: string;
+  message: string;
+  room_id?: string;
+  item_code?: string;
+  reporter_name: string;
+  reporter_contact?: string;
+  reporter_role: UserRole;
+  submitted_by_id?: string;
+  status: FeedbackStatus;
+  admin_note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RoomMarkDatabase {
   school_years: SchoolYear[];
   persons: Person[];
   rooms: Room[];
   items: Item[];
   status_logs: StatusLog[];
+  feedback_reports: FeedbackReport[];
 }
 
 export interface ActiveActor {

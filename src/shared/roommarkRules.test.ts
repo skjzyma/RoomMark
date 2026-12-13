@@ -7,21 +7,25 @@ import {
   canCreateRoom,
   canDeletePerson,
   canEditItemStatus,
+  canManageFeedbackReport,
   canManageItem,
   canManageRoom,
   canManageStructure,
+  canViewFeedbackReport,
   canViewRoom,
   computeInventoryHealth,
   generateNextItemCode,
   isAttentionStatus,
   isSafeItemImageUrl,
+  isValidFeedbackStatus,
   normalizeItemQuantity,
   parseScannedCode,
   validateAccountInput,
+  validateFeedbackInput,
   validateItemQuantity,
 } from './roommarkRules';
 import { createSeedDatabase } from '../server/seedData';
-import type { ActiveActor, Item, Person, Room, SchoolYear } from './types';
+import type { ActiveActor, FeedbackReport, Item, Person, Room, SchoolYear } from './types';
 
 const activeYear: SchoolYear = {
   id: 'sy-2026-1',
@@ -463,3 +467,74 @@ test('Optional login: Guest viewer can browse rooms read-only without mutation a
   assert.equal(canClearPersonPassword(adminA, 'person-admin-2', [adminA, adminB]).allowed, true);
   assert.equal(canClearPersonPassword(custodian, 'person-admin', [adminA, custodian]).allowed, true);
 });
+
+test('Feedback rules: validates submissions and restricts inbox visibility and triage by role', () => {
+  assert.equal(validateFeedbackInput({ type: 'other', subject: 'Hi there', message: 'Valid details' }).valid, false);
+  assert.equal(validateFeedbackInput({ type: 'problem', subject: 'ab', message: 'Valid details' }).valid, false);
+  assert.equal(validateFeedbackInput({ type: 'feedback', subject: 'Valid title', message: 'tiny' }).valid, false);
+
+  const validCheck = validateFeedbackInput({
+    type: 'problem',
+    subject: '  Projector flickering  ',
+    message: '  Display cuts out every 5 minutes.  ',
+    reporter_name: '  Student User ',
+    reporter_contact: ' student@stivalencia.edu.ph ',
+    item_code: ' rm-1005 ',
+  });
+  assert.equal(validCheck.valid, true);
+  if (validCheck.valid) {
+    assert.equal(validCheck.value.subject, 'Projector flickering');
+    assert.equal(validCheck.value.item_code, 'RM-1005');
+  }
+
+  assert.equal(isValidFeedbackStatus('Open'), true);
+  assert.equal(isValidFeedbackStatus('Resolved'), true);
+  assert.equal(isValidFeedbackStatus('Invalid'), false);
+
+  const roomB: Room = {
+    id: 'room-lab-2',
+    school_year_id: activeYear.id,
+    person_in_charge_id: custodianCarlo.id,
+    name: 'Computer Lab 2',
+    building: 'IT Building',
+  };
+  const guestReportOnRoomA: FeedbackReport = {
+    id: 'fb-1',
+    type: 'problem',
+    subject: 'Broken HDMI port',
+    message: 'Port is loose on lectern.',
+    room_id: roomA.id,
+    reporter_name: 'Guest User',
+    reporter_role: 'guest',
+    status: 'Open',
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+  };
+  const carloOwnReport: FeedbackReport = {
+    id: 'fb-2',
+    type: 'feedback',
+    subject: 'Print layout tip',
+    message: 'Label margins look clean.',
+    reporter_name: custodianCarlo.full_name,
+    reporter_role: 'custodian',
+    submitted_by_id: custodianCarlo.id,
+    status: 'Open',
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+  };
+
+  assert.equal(canViewFeedbackReport(guestViewer, guestReportOnRoomA, roomA), false);
+  assert.equal(canViewFeedbackReport(publicScanner, guestReportOnRoomA, roomA), false);
+  assert.equal(canViewFeedbackReport(superAdmin, guestReportOnRoomA, roomA), true);
+  assert.equal(canViewFeedbackReport(superAdmin, carloOwnReport), true);
+  assert.equal(canViewFeedbackReport(custodianAna, guestReportOnRoomA, roomA), true);
+  assert.equal(canViewFeedbackReport(custodianCarlo, guestReportOnRoomA, roomA), false);
+  assert.equal(canViewFeedbackReport(custodianCarlo, carloOwnReport), true);
+
+  assert.equal(canManageFeedbackReport(guestViewer, guestReportOnRoomA, roomA), false);
+  assert.equal(canManageFeedbackReport(custodianCarlo, guestReportOnRoomA, roomA), false);
+  assert.equal(canManageFeedbackReport(custodianAna, guestReportOnRoomA, roomA), true);
+  assert.equal(canManageFeedbackReport(custodianCarlo, guestReportOnRoomA, roomB), true);
+  assert.equal(canManageFeedbackReport(superAdmin, carloOwnReport), true);
+});
+

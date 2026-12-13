@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { ArrowRight, Camera, CameraOff, LogIn, QrCode, ScanLine } from 'lucide-react';
+import { ArrowRight, Camera, CameraOff, LogIn, MessageSquarePlus, QrCode, ScanLine } from 'lucide-react';
 import { parseScannedCode } from '../shared/roommarkRules';
 import type { Item } from '../shared/types';
 
@@ -8,9 +8,10 @@ interface ScanViewProps {
   sampleItems: Item[];
   onLookupCode: (code: string) => Promise<void>;
   onRequestSignIn?: () => void;
+  onReportFeedback?: () => void;
 }
 
-export function ScanView({ sampleItems, onLookupCode, onRequestSignIn }: ScanViewProps) {
+export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportFeedback }: ScanViewProps) {
   const [manualInput, setManualInput] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -264,15 +265,29 @@ export function ScanView({ sampleItems, onLookupCode, onRequestSignIn }: ScanVie
           <p className="text-[11px] text-slate-500 mt-0.5">
             Only the assigned custodian or Super Admin can change its status.
           </p>
-          {onRequestSignIn && (
-            <button
-              type="button"
-              onClick={onRequestSignIn}
-              className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors"
-            >
-              <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Sign in as Staff</span>
-            </button>
+          {(onRequestSignIn || onReportFeedback) && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+              {onReportFeedback && (
+                <button
+                  type="button"
+                  onClick={onReportFeedback}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>Report problem or feedback</span>
+                </button>
+              )}
+              {onRequestSignIn && (
+                <button
+                  type="button"
+                  onClick={onRequestSignIn}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors"
+                >
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign in as Staff</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

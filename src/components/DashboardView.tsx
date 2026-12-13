@@ -16,7 +16,7 @@ interface DashboardViewProps {
   items: Item[];
   allRoomsMap: Map<string, Room>;
   canAddItems: boolean;
-  onNavigate: (view: 'rooms' | 'inventory' | 'scan' | 'qr-labels' | 'school-years') => void;
+  onNavigate: (view: 'rooms' | 'inventory' | 'scan' | 'qr-labels' | 'school-years' | 'feedback') => void;
   onOpenItem: (itemId: string) => void;
   onOpenAddItem: () => void;
   onRequestSignIn?: () => void;
@@ -309,6 +309,18 @@ export function DashboardView({
                 <div>
                   <div className="text-sm font-medium text-slate-900">Scan an item</div>
                   <div className="text-xs text-slate-500">Look up or update status on the spot</div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('feedback')}
+                className="w-full py-3 flex items-center justify-between text-left hover:bg-slate-50 rounded-lg px-2 -mx-2 transition-colors"
+              >
+                <div>
+                  <div className="text-sm font-medium text-slate-900">Report a problem or feedback</div>
+                  <div className="text-xs text-slate-500">Flag broken assets or share suggestions</div>
                 </div>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
               </button>

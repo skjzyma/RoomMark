@@ -1,4 +1,4 @@
-import type { Item, Room, SchoolYear, StatusLog } from '../shared/types';
+import type { FeedbackReport, Item, Room, SchoolYear, StatusLog } from '../shared/types';
 import type { ServerPerson } from './auth';
 
 export interface ServerRoomMarkDatabase {
@@ -7,10 +7,11 @@ export interface ServerRoomMarkDatabase {
   rooms: Room[];
   items: Item[];
   status_logs: StatusLog[];
+  feedback_reports: FeedbackReport[];
 }
 
 export function createSeedDatabase(): ServerRoomMarkDatabase {
-  const seedRaw: Omit<ServerRoomMarkDatabase, 'items'> & {
+  const seedRaw: Omit<ServerRoomMarkDatabase, 'items' | 'feedback_reports'> & {
     items: Omit<Item, 'quantity' | 'image_url'>[];
   } = {
     school_years: [
@@ -585,5 +586,6 @@ export function createSeedDatabase(): ServerRoomMarkDatabase {
       quantity: 1,
       image_url: '',
     })),
+    feedback_reports: [],
   };
 }

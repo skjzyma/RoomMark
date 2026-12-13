@@ -1,4 +1,7 @@
 import type {
+  FeedbackReport,
+  FeedbackStatus,
+  FeedbackType,
   Item,
   ItemStatus,
   Person,
@@ -300,3 +303,46 @@ export function activateSchoolYear(token: string, id: string): Promise<SchoolYea
     },
   );
 }
+
+export function submitFeedback(
+  token: string | null,
+  payload: {
+    type: FeedbackType;
+    subject: string;
+    message: string;
+    room_id?: string;
+    item_code?: string;
+    reporter_name?: string;
+    reporter_contact?: string;
+    source_role?: 'guest' | 'scanner';
+  },
+): Promise<{ report: FeedbackReport }> {
+  return requestJson<{ report: FeedbackReport }>('/api/feedback', token, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateFeedbackReport(
+  token: string,
+  reportId: string,
+  payload: {
+    status?: FeedbackStatus;
+    admin_note?: string;
+  },
+): Promise<FeedbackReport> {
+  return requestJson<FeedbackReport>(`/api/feedback/${encodeURIComponent(reportId)}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteFeedbackReport(
+  token: string,
+  reportId: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(`/api/feedback/${encodeURIComponent(reportId)}`, token, {
+    method: 'DELETE',
+  });
+}
+

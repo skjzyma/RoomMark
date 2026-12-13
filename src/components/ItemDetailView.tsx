@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Lock, LogIn, Minus, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
+import { ArrowLeft, Flag, Lock, LogIn, Minus, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 import {
   formatShortTimestamp,
   MAX_ITEM_QUANTITY,
@@ -36,6 +36,7 @@ interface ItemDetailViewProps {
   onPrintQrLabel: () => void;
   onUpdateStatus: (status: ItemStatus, notes: string) => Promise<void>;
   onRequestSignIn?: () => void;
+  onReportIssue?: (item: Item) => void;
 }
 
 export function ItemDetailView({
@@ -55,6 +56,7 @@ export function ItemDetailView({
   onPrintQrLabel,
   onUpdateStatus,
   onRequestSignIn,
+  onReportIssue,
 }: ItemDetailViewProps) {
   const [status, setStatus] = useState<ItemStatus>(item.status);
   const [notes, setNotes] = useState('');
@@ -148,6 +150,16 @@ export function ItemDetailView({
                 </button>
               )}
             </>
+          )}
+          {onReportIssue && (
+            <button
+              type="button"
+              onClick={() => onReportIssue(item)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Flag className="w-4 h-4 text-slate-500" aria-hidden="true" />
+              <span>Report problem</span>
+            </button>
           )}
           {actor.role !== 'scanner' && (
             <button

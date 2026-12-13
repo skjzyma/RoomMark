@@ -1,7 +1,11 @@
 import {
   ATTENTION_STATUSES,
+  FEEDBACK_STATUSES,
   ITEM_STATUSES,
   type ActiveActor,
+  type FeedbackReport,
+  type FeedbackStatus,
+  type FeedbackType,
   type InventoryHealthSummary,
   type Item,
   type ItemStatus,
@@ -379,3 +383,102 @@ export function canClearPersonPassword(
 
   return { allowed: true };
 }
+
+export function isValidFeedbackStatus(status: string): status is FeedbackStatus {
+  return (FEEDBACK_STATUSES as string[]).includes(status);
+}
+
+export function validateFeedbackInput(input: {
+  type?: unknown;
+  subject?: unknown;
+  message?: unknown;
+  reporter_name?: unknown;
+  reporter_contact?: unknown;
+  item_code?: unknown;
+}):
+  | {
+      valid: true;
+      value: {
+        type: FeedbackType;
+        subject: string;
+        message: string;
+        reporter_name: string;
+        reporter_contact: string;
+        item_code: string;
+      };
+    }
+  | { valid: false; error: string } {
+  const type = input.type === 'problem' || input.type === 'feedback' ? input.type : null;
+  if (!type) {
+    return { valid: false, error: 'Please select whether you are reporting a problem or sharing feedback.' };
+  }
+
+  const subject = typeof input.subject === 'string' ? input.subject.trim() : '';
+  if (subject.length < 3 || subject.length > 120) {
+    return { valid: false, error: 'Subject must be between 3 and 120 characters.' };
+  }
+
+  const message = typeof input.message === 'string' ? input.message.trim() : '';
+  if (message.length < 5 || message.length > 2000) {
+    return { valid: false, error: 'Details must be between 5 and 2,000 characters.' };
+  }
+
+  const reporter_name = typeof input.reporter_name === 'string' ? input.reporter_name.trim() : '';
+  if (reporter_name.length > 80) {
+    return { valid: false, error: 'Name cannot exceed 80 characters.' };
+  }
+
+  const reporter_contact = typeof input.reporter_contact === 'string' ? input.reporter_contact.trim() : '';
+  if (reporter_contact.length > 120) {
+    return { valid: false, error: 'Contact info cannot exceed 120 characters.' };
+  }
+
+  const item_code = typeof input.item_code === 'string' ? input.item_code.trim().toUpperCase() : '';
+  if (item_code.length > 40) {
+    return { valid: false, error: 'Item ID cannot exceed 40 characters.' };
+  }
+
+  return {
+    valid: true,
+    value: {
+      type,
+      subject,
+      message,
+      reporter_name,
+      reporter_contact,
+      item_code,
+    },
+  };
+}
+
+export function canViewFeedbackReport(
+  actor: ActiveActor,
+  report: FeedbackReport,
+  room?: Room,
+): boolean {
+  if (actor.role === 'super_admin') {
+    return true;
+  }
+  if (actor.role === 'custodian') {
+    if (report.submitted_by_id && report.submitted_by_id === actor.id) {
+      return true;
+    }
+    return Boolean(room && room.person_in_charge_id === actor.id);
+  }
+  return false;
+}
+
+export function canManageFeedbackReport(
+  actor: ActiveActor,
+  _report: FeedbackReport,
+  room?: Room,
+): boolean {
+  if (actor.role === 'super_admin') {
+    return true;
+  }
+  if (actor.role === 'custodian') {
+    return Boolean(room && room.person_in_charge_id === actor.id);
+  }
+  return false;
+}
+

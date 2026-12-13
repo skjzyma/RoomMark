@@ -10,16 +10,20 @@ import {
   canCreateRoom,
   canDeletePerson,
   canEditItemStatus,
+  canManageFeedbackReport,
   canManageItem,
   canManageRoom,
+  canViewFeedbackReport,
   generateNextItemCode,
   isSafeItemImageUrl,
+  isValidFeedbackStatus,
   isValidItemStatus,
   parseScannedCode,
   validateAccountInput,
+  validateFeedbackInput,
   validateItemQuantity,
 } from './src/shared/roommarkRules';
-import type { ActiveActor, Item, Room, SchoolYear, StatusLog } from './src/shared/types';
+import type { ActiveActor, FeedbackReport, Item, Room, SchoolYear, StatusLog } from './src/shared/types';
 import {
   hashPassword,
   revokeSessionToken,
@@ -353,6 +357,8 @@ async function startServer() {
       rooms: db.rooms,
       items: db.items,
       status_logs: db.status_logs,
+      // Never expose other users' feedback or contact info to anonymous workspace viewers
+      feedback_reports: [],
     });
   });
 
@@ -364,12 +370,17 @@ async function startServer() {
       return res.status(401).json({ error: 'Sign in required to access workspace.' });
     }
     const db = loadDatabase();
+    const roomsMap = new Map(db.rooms.map((r) => [r.id, r]));
+    const visibleFeedback = db.feedback_reports.filter((report) =>
+      canViewFeedbackReport(actor, report, report.room_id ? roomsMap.get(report.room_id) : undefined),
+    );
     res.json({
       school_years: db.school_years,
       persons: db.persons.map(toPublicPerson),
       rooms: db.rooms,
       items: db.items,
       status_logs: db.status_logs,
+      feedback_reports: visibleFeedback,
     });
   });
 
@@ -1101,6 +1112,121 @@ async function startServer() {
     db.status_logs.unshift(log);
     saveDatabase(db);
     return res.json({ item, log });
+  });
+
+  /* ----------------------- User Feedback & Problem Reports ------------------ */
+
+  app.post('/api/feedback', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    const body = req.body as {
+      type?: unknown;
+      subject?: unknown;
+      message?: unknown;
+      room_id?: unknown;
+      item_code?: unknown;
+      reporter_name?: unknown;
+      reporter_contact?: unknown;
+      source_role?: unknown;
+    };
+
+    const validation = validateFeedbackInput(body);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error });
+    }
+
+    const db = loadDatabase();
+    const rawRoomId = typeof body.room_id === 'string' ? body.room_id.trim() : '';
+    if (rawRoomId && !db.rooms.some((r) => r.id === rawRoomId)) {
+      return res.status(400).json({ error: 'Selected room does not exist.' });
+    }
+
+    const unauthRole = body.source_role === 'scanner' ? 'scanner' : 'guest';
+    const now = new Date().toISOString();
+    const report: FeedbackReport = {
+      id: makeId('fb'),
+      type: validation.value.type,
+      subject: validation.value.subject,
+      message: validation.value.message,
+      ...(rawRoomId ? { room_id: rawRoomId } : {}),
+      ...(validation.value.item_code ? { item_code: validation.value.item_code } : {}),
+      reporter_name: actor
+        ? actor.full_name
+        : validation.value.reporter_name || (unauthRole === 'scanner' ? 'Scanner User' : 'Guest User'),
+      ...(validation.value.reporter_contact
+        ? { reporter_contact: validation.value.reporter_contact }
+        : actor?.email
+          ? { reporter_contact: actor.email }
+          : {}),
+      reporter_role: actor ? actor.role : unauthRole,
+      ...(actor ? { submitted_by_id: actor.id } : {}),
+      status: 'Open',
+      created_at: now,
+      updated_at: now,
+    };
+
+    db.feedback_reports.unshift(report);
+    if (db.feedback_reports.length > 500) {
+      db.feedback_reports.length = 500;
+    }
+    saveDatabase(db);
+    return res.status(201).json({ report });
+  });
+
+  app.patch('/api/feedback/:id', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Sign in required to update feedback status.' });
+    }
+
+    const db = loadDatabase();
+    const report = db.feedback_reports.find((r) => r.id === req.params.id);
+    if (!report) {
+      return res.status(404).json({ error: 'Report not found.' });
+    }
+
+    const room = report.room_id ? db.rooms.find((r) => r.id === report.room_id) : undefined;
+    if (!canManageFeedbackReport(actor, report, room)) {
+      return res.status(403).json({
+        error: 'Only Super Admin or the assigned room Custodian can update this report.',
+      });
+    }
+
+    const { status, admin_note } = req.body as { status?: unknown; admin_note?: unknown };
+    if (status !== undefined) {
+      if (typeof status !== 'string' || !isValidFeedbackStatus(status)) {
+        return res.status(400).json({ error: 'Valid report status is required.' });
+      }
+      report.status = status;
+    }
+
+    if (admin_note !== undefined) {
+      const trimmedNote = typeof admin_note === 'string' ? admin_note.trim() : '';
+      if (trimmedNote.length > 1000) {
+        return res.status(400).json({ error: 'Resolution note cannot exceed 1,000 characters.' });
+      }
+      report.admin_note = trimmedNote || undefined;
+    }
+
+    report.updated_at = new Date().toISOString();
+    saveDatabase(db);
+    return res.json(report);
+  });
+
+  app.delete('/api/feedback/:id', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor || actor.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Only Super Admin can delete feedback entries.' });
+    }
+
+    const db = loadDatabase();
+    const idx = db.feedback_reports.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Report not found.' });
+    }
+
+    db.feedback_reports.splice(idx, 1);
+    saveDatabase(db);
+    return res.json({ deleted: req.params.id });
   });
 
   // Vite dev middleware or static serving

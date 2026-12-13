@@ -8,6 +8,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Package,
   QrCode,
   ScanLine,
@@ -21,6 +22,7 @@ import {
   createPerson,
   createRoom,
   createSchoolYear,
+  deleteFeedbackReport,
   deleteItem,
   deletePerson,
   deleteRoom,
@@ -32,6 +34,8 @@ import {
   logoutSession,
   scanItemCode,
   setupInitialAdmin,
+  submitFeedback,
+  updateFeedbackReport,
   updateItem,
   updateItemStatus,
   updatePerson,
@@ -41,6 +45,7 @@ import {
 import { ReportsView, SchoolYearsView, UsersRolesView } from './components/AdminViews';
 import { AuthView, type AuthMode } from './components/AuthView';
 import { DashboardView } from './components/DashboardView';
+import { FeedbackView, ScannerFeedbackModal, type FeedbackPrefill } from './components/FeedbackView';
 import { InventoryView } from './components/InventoryView';
 import { ItemDetailView } from './components/ItemDetailView';
 import {
@@ -68,6 +73,7 @@ import {
 } from './shared/roommarkRules';
 import type {
   ActiveActor,
+  FeedbackReport,
   Item,
   ItemStatus,
   Person,
@@ -86,6 +92,7 @@ type RouteView =
   | 'scan'
   | 'qr-labels'
   | 'reports'
+  | 'feedback'
   | 'users'
   | 'school-years';
 
@@ -129,6 +136,9 @@ export default function App() {
   const [deletingItem, setDeletingItem] = useState<Item | null>(null);
   const [defaultModalRoomId, setDefaultModalRoomId] = useState<string | undefined>(undefined);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | null>(null);
+  const [sessionFeedbackReceipts, setSessionFeedbackReceipts] = useState<FeedbackReport[]>([]);
+  const [scannerFeedbackOpen, setScannerFeedbackOpen] = useState(false);
 
   const actor: ActiveActor = useMemo(() => {
     if (!currentUser) {
@@ -267,6 +277,8 @@ export default function App() {
     setAdminSetupRequired(false);
     setPublicScannerOpen(false);
     setGuestWorkspaceOpen(false);
+    setSessionFeedbackReceipts([]);
+    setScannerFeedbackOpen(false);
     await reloadWorkspace(token);
     setView('dashboard');
   }
@@ -281,6 +293,8 @@ export default function App() {
     setScannedResult(null);
     setPublicScannerOpen(false);
     setGuestWorkspaceOpen(false);
+    setSessionFeedbackReceipts([]);
+    setScannerFeedbackOpen(false);
     setAuthInitialMode('login');
     setView('dashboard');
     const statusRes = await fetchAuthStatus(null).catch(() => null);
@@ -449,6 +463,12 @@ export default function App() {
       visible: actor.role !== 'scanner',
     },
     {
+      id: 'feedback',
+      label: 'Report / Feedback',
+      Icon: MessageSquarePlus,
+      visible: actor.role !== 'scanner',
+    },
+    {
       id: 'users',
       label: 'Users & roles',
       Icon: Users,
@@ -480,6 +500,8 @@ export default function App() {
         return 'QR labels';
       case 'reports':
         return 'Reports';
+      case 'feedback':
+        return 'Report / Feedback';
       case 'users':
         return 'Users & roles';
       case 'school-years':
@@ -550,15 +572,32 @@ export default function App() {
                 onPrintQrLabel={() => {}}
                 onUpdateStatus={async () => {}}
                 onRequestSignIn={() => openSignInScreen('login')}
+                onReportIssue={() => setScannerFeedbackOpen(true)}
               />
             ) : (
               <ScanView
                 sampleItems={sampleScanItems}
                 onLookupCode={handleLookupCode}
                 onRequestSignIn={() => openSignInScreen('login')}
+                onReportFeedback={() => setScannerFeedbackOpen(true)}
               />
             )}
           </main>
+
+          {scannerFeedbackOpen && (
+            <ScannerFeedbackModal
+              initialItemCode={view === 'item-detail' ? selectedItem?.code : undefined}
+              initialRoomId={view === 'item-detail' ? selectedItem?.room_id : undefined}
+              onClose={() => setScannerFeedbackOpen(false)}
+              onSubmitFeedback={async (payload) => {
+                const res = await submitFeedback(null, {
+                  ...payload,
+                  source_role: 'scanner',
+                });
+                return res.report;
+              }}
+            />
+          )}
         </div>
       );
     }
@@ -1032,6 +1071,14 @@ export default function App() {
                     ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
                     : undefined
                 }
+                onReportIssue={(targetItem) => {
+                  setFeedbackPrefill({
+                    type: 'problem',
+                    roomId: targetItem.room_id,
+                    itemCode: targetItem.code,
+                  });
+                  navigateTo('feedback');
+                }}
               />
             );
           })()}
@@ -1051,6 +1098,10 @@ export default function App() {
                   ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
                   : undefined
               }
+              onReportFeedback={() => {
+                setFeedbackPrefill({ type: 'problem' });
+                navigateTo('feedback');
+              }}
             />
           )}
 
@@ -1070,6 +1121,47 @@ export default function App() {
               items={visibleItems}
               personsMap={personsMap}
               onOpenRoom={openRoom}
+            />
+          )}
+
+          {view === 'feedback' && (
+            <FeedbackView
+              actor={actor}
+              rooms={visibleRooms}
+              allRoomsMap={allRoomsMap}
+              reports={currentUser ? db.feedback_reports : sessionFeedbackReceipts}
+              prefill={feedbackPrefill}
+              onClearPrefill={() => setFeedbackPrefill(null)}
+              onSubmitFeedback={async (payload) => {
+                const res = await submitFeedback(authToken, {
+                  ...payload,
+                  source_role: currentUser ? undefined : 'guest',
+                });
+                if (authToken) {
+                  await reloadWorkspace(authToken);
+                } else {
+                  setSessionFeedbackReceipts((prev) => [res.report, ...prev]);
+                }
+                return res.report;
+              }}
+              onUpdateReport={
+                authToken
+                  ? async (reportId, payload) => {
+                      await updateFeedbackReport(authToken, reportId, payload);
+                      await reloadWorkspace(authToken);
+                    }
+                  : undefined
+              }
+              onDeleteReport={
+                authToken && actor.role === 'super_admin'
+                  ? async (reportId) => {
+                      await deleteFeedbackReport(authToken, reportId);
+                      await reloadWorkspace(authToken);
+                    }
+                  : undefined
+              }
+              onOpenRoom={openRoom}
+              onLookupItemCode={(code) => void handleLookupCode(code)}
             />
           )}
 

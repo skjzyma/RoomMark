@@ -50,6 +50,9 @@ export function loadDatabase(): ServerRoomMarkDatabase {
           quantity: normalizeItemQuantity(item.quantity),
           image_url: typeof item.image_url === 'string' ? item.image_url : '',
         }));
+        parsed.feedback_reports = Array.isArray(parsed.feedback_reports)
+          ? parsed.feedback_reports
+          : [];
         memoryCache = parsed;
         return memoryCache;
       }
