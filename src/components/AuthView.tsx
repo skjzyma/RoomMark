@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Eye, EyeOff, Lock, LogIn, QrCode, ScanLine, ShieldCheck } from 'lucide-react';
 
 export type AuthMode = 'setup' | 'login';
-export type LoginRoleChoice = 'any' | 'super_admin' | 'custodian';
+export type LoginRoleChoice = 'super_admin' | 'custodian';
 
 interface AuthViewProps {
   adminSetupRequired: boolean;
@@ -37,7 +37,7 @@ export function AuthView({
     if (!adminSetupRequired) return 'login';
     return initialMode || 'setup';
   });
-  const [roleChoice, setRoleChoice] = useState<LoginRoleChoice>('any');
+  const [roleChoice, setRoleChoice] = useState<LoginRoleChoice>('super_admin');
   const [fullName, setFullName] = useState('Super Admin');
   const [email, setEmail] = useState('admin@stivalencia.edu.ph');
   const [password, setPassword] = useState('');
@@ -110,7 +110,7 @@ export function AuthView({
       await onLogin({
         email: email.trim(),
         password,
-        expected_role: roleChoice === 'any' ? undefined : roleChoice,
+        expected_role: roleChoice,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
@@ -136,9 +136,7 @@ export function AuthView({
   const emailPlaceholder =
     roleChoice === 'super_admin'
       ? 'admin@stivalencia.edu.ph'
-      : roleChoice === 'custodian'
-        ? 'custodian@stivalencia.edu.ph'
-        : 'name@stivalencia.edu.ph';
+      : 'custodian@stivalencia.edu.ph';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-4 sm:p-6">
@@ -370,11 +368,10 @@ export function AuthView({
                   <div
                     role="group"
                     aria-label="Login role"
-                    className="grid grid-cols-3 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg"
+                    className="grid grid-cols-2 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg"
                   >
                     {(
                       [
-                        { id: 'any', label: 'Any role' },
                         { id: 'super_admin', label: 'Super Admin' },
                         { id: 'custodian', label: 'Custodian' },
                       ] as const

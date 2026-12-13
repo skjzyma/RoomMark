@@ -236,7 +236,7 @@ async function startServer() {
       const actualLabel = person.role === 'super_admin' ? 'Super Admin' : 'Custodian';
       const expectedLabel = expected_role === 'super_admin' ? 'Super Admin' : 'Custodian';
       return res.status(403).json({
-        error: `This account is registered as a ${actualLabel}, not a ${expectedLabel}. Switch "Login as" to ${actualLabel} or Any role.`,
+        error: `This account is registered as a ${actualLabel}, not a ${expectedLabel}. Switch "Sign in as" to ${actualLabel}.`,
       });
     }
 
