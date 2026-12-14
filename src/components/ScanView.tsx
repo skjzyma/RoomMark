@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { ArrowRight, Camera, CameraOff, LogIn, MessageSquarePlus, QrCode, ScanLine } from 'lucide-react';
-import { parseScannedCode } from '../shared/roommarkRules';
+import { ArrowRight, Building2, Camera, CameraOff, LogIn, MessageSquarePlus, QrCode, ScanLine } from 'lucide-react';
+import type { RoomSampleSummary } from '../api/client';
+import { parseScannedTarget } from '../shared/roommarkRules';
 import type { Item } from '../shared/types';
 
 interface ScanViewProps {
   sampleItems: Item[];
+  sampleRooms?: RoomSampleSummary[];
   onLookupCode: (code: string) => Promise<void>;
   onRequestSignIn?: () => void;
   onReportFeedback?: () => void;
 }
 
-export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportFeedback }: ScanViewProps) {
+export function ScanView({
+  sampleItems,
+  sampleRooms = [],
+  onLookupCode,
+  onRequestSignIn,
+  onReportFeedback,
+}: ScanViewProps) {
   const [manualInput, setManualInput] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,19 +52,19 @@ export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportF
   }, []);
 
   async function submitCode(raw: string) {
-    const parsed = parseScannedCode(raw);
-    if (!parsed) {
-      setError('Please enter an item ID or QR value (for example, RM-1005).');
+    const target = parseScannedTarget(raw);
+    if (!target) {
+      setError('Please enter an item ID, room ID, or QR link (for example, RM-1005 or room-lab-2).');
       return;
     }
 
     setError('');
     setLoading(true);
     try {
-      await onLookupCode(parsed);
+      await onLookupCode(raw.trim());
       stopCamera();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `No item found for "${parsed}".`);
+      setError(err instanceof Error ? err.message : `No record found for "${target.value}".`);
     } finally {
       setLoading(false);
     }
@@ -135,9 +143,9 @@ export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportF
         </div>
 
         <div className="mt-5">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Scan an item</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Scan an item or room</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Every asset has a story. Start with its QR code.
+            Scan an asset label for its details, or scan a room QR code to view every item inside.
           </p>
         </div>
 
@@ -199,21 +207,21 @@ export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportF
 
         <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
           <div className="h-px flex-1 bg-slate-200" />
-          <span>or enter an item ID</span>
+          <span>or enter an item or room ID</span>
           <div className="h-px flex-1 bg-slate-200" />
         </div>
 
         <form onSubmit={handleFormSubmit} className="space-y-3">
           <div className="flex gap-2">
             <label htmlFor="manual-item-code" className="sr-only">
-              Item ID or QR code value
+              Item ID, room ID, or QR code value
             </label>
             <input
               id="manual-item-code"
               type="text"
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder="e.g. RM-1005"
+              placeholder="e.g. RM-1005 or room-lab-2"
               className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
@@ -236,34 +244,60 @@ export function ScanView({ sampleItems, onLookupCode, onRequestSignIn, onReportF
           )}
         </form>
 
-        {sampleItems.length > 0 && (
-          <div className="mt-5 pt-4 border-t border-slate-100">
-            <div className="text-xs font-medium text-slate-500 mb-2">
-              Quick lookup sample items:
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {sampleItems.slice(0, 4).map((sample) => (
-                <button
-                  key={sample.id}
-                  type="button"
-                  onClick={() => void submitCode(sample.code)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
-                >
-                  <QrCode className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                  <span className="font-mono">{sample.code}</span>
-                  <span className="text-slate-500">· {sample.name}</span>
-                </button>
-              ))}
-            </div>
+        {(sampleItems.length > 0 || sampleRooms.length > 0) && (
+          <div className="mt-5 pt-4 border-t border-slate-100 space-y-3.5">
+            {sampleRooms.length > 0 && (
+              <div>
+                <div className="text-xs font-medium text-slate-500 mb-2">
+                  Quick lookup room QR codes:
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {sampleRooms.slice(0, 3).map((roomSample) => (
+                    <button
+                      key={roomSample.id}
+                      type="button"
+                      onClick={() => void submitCode(`ROOM:${roomSample.id}`)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors"
+                    >
+                      <Building2 className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+                      <span>{roomSample.name}</span>
+                      <span className="text-blue-600 tabular-nums">({roomSample.itemCount})</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sampleItems.length > 0 && (
+              <div>
+                <div className="text-xs font-medium text-slate-500 mb-2">
+                  Quick lookup sample items:
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {sampleItems.slice(0, 4).map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      onClick={() => void submitCode(sample.code)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                      <span className="font-mono">{sample.code}</span>
+                      <span className="text-slate-500">· {sample.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         <div className="mt-6 p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-center">
           <p className="text-xs font-medium text-slate-700">
-            No sign-in needed to view an item
+            No sign-in needed to view a room or item
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Only the assigned custodian or Super Admin can change its status.
+            Only the assigned custodian or Super Admin can change item statuses or records.
           </p>
           {(onRequestSignIn || onReportFeedback) && (
             <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">

@@ -19,7 +19,9 @@ import {
   isValidFeedbackStatus,
   isValidItemStatus,
   parseScannedCode,
+  parseScannedTarget,
   validateAccountInput,
+  validateBulkItemIds,
   validateFeedbackInput,
   validateItemQuantity,
 } from './src/shared/roommarkRules';
@@ -301,11 +303,24 @@ async function startServer() {
     const samples = db.items
       .filter((i) => sampleCodes.has(i.code))
       .map((i) => ({ id: i.id, code: i.code, name: i.name }));
-    res.json({ samples });
+
+    const currentSyIds = new Set(db.school_years.filter((sy) => sy.is_current).map((sy) => sy.id));
+    const preferredRooms = db.rooms.filter(
+      (r) => currentSyIds.size === 0 || currentSyIds.has(r.school_year_id),
+    );
+    const roomSamples = preferredRooms.slice(0, 3).map((room) => ({
+      id: room.id,
+      name: room.name,
+      building: room.building,
+      itemCount: db.items.filter((item) => item.room_id === room.id).length,
+    }));
+
+    res.json({ samples, roomSamples });
   });
 
   app.get('/api/scan/:code', (req, res) => {
     const db = loadDatabase();
+    const actor = resolveAuthenticatedActor(req);
     const parsedCode = parseScannedCode(req.params.code || '');
     if (!parsedCode) {
       return res.status(400).json({ error: 'Please enter a valid QR code or Item ID.' });
@@ -325,6 +340,12 @@ async function startServer() {
     const room = db.rooms.find((r) => r.id === item.room_id);
     const schoolYear = room ? db.school_years.find((sy) => sy.id === room.school_year_id) : undefined;
     const custodian = room ? db.persons.find((p) => p.id === room.person_in_charge_id) : undefined;
+    const publicCustodian = custodian
+      ? {
+          ...toPublicPerson(custodian),
+          email: actor ? custodian.email : '',
+        }
+      : undefined;
     const logs = db.status_logs
       .filter((l) => l.item_id === item.id)
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -333,8 +354,42 @@ async function startServer() {
       item,
       room,
       schoolYear,
-      custodian: custodian ? toPublicPerson(custodian) : undefined,
+      custodian: publicCustodian,
       logs,
+    });
+  });
+
+  app.get('/api/scan-room/:roomId', (req, res) => {
+    const db = loadDatabase();
+    const actor = resolveAuthenticatedActor(req);
+    const rawParam = decodeURIComponent(req.params.roomId || '').trim();
+    const parsed = parseScannedTarget(rawParam);
+    const lookupId = (parsed?.kind === 'room' ? parsed.value : rawParam).trim();
+
+    if (!lookupId) {
+      return res.status(400).json({ error: 'Please provide a valid room QR code or ID.' });
+    }
+
+    const room = db.rooms.find((r) => r.id.toLowerCase() === lookupId.toLowerCase());
+    if (!room) {
+      return res.status(404).json({ error: `No room found matching "${lookupId}".` });
+    }
+
+    const schoolYear = db.school_years.find((sy) => sy.id === room.school_year_id);
+    const custodian = db.persons.find((p) => p.id === room.person_in_charge_id);
+    const publicCustodian = custodian
+      ? {
+          ...toPublicPerson(custodian),
+          email: actor ? custodian.email : '',
+        }
+      : undefined;
+    const items = db.items.filter((item) => item.room_id === room.id);
+
+    return res.json({
+      room,
+      schoolYear,
+      custodian: publicCustodian,
+      items,
     });
   });
 
@@ -1060,6 +1115,59 @@ async function startServer() {
 
     saveDatabase(db);
     return res.json({ deleted: item.id });
+  });
+
+  app.post('/api/items/bulk-delete', (req, res) => {
+    const actor = resolveAuthenticatedActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+
+    const parsedIds = validateBulkItemIds((req.body as { item_ids?: unknown })?.item_ids);
+    if (!parsedIds.valid) {
+      return res.status(400).json({ error: parsedIds.error });
+    }
+
+    const db = loadDatabase();
+    const itemsById = new Map(db.items.map((item) => [item.id, item]));
+    const roomsById = new Map(db.rooms.map((room) => [room.id, room]));
+    const schoolYearsById = new Map(db.school_years.map((sy) => [sy.id, sy]));
+
+    const targetItems: Item[] = [];
+    for (const id of parsedIds.ids) {
+      const item = itemsById.get(id);
+      if (!item) {
+        return res.status(404).json({
+          error: 'One or more selected items could not be found.',
+        });
+      }
+      const room = roomsById.get(item.room_id);
+      const sy = room ? schoolYearsById.get(room.school_year_id) : undefined;
+      if (!canManageItem(actor, room, sy)) {
+        return res.status(403).json({
+          error:
+            sy && !sy.is_current
+              ? 'Closed historical school years are read-only.'
+              : 'You can only delete items from rooms assigned to you.',
+        });
+      }
+      targetItems.push(item);
+    }
+
+    const deletedSet = new Set(targetItems.map((i) => i.id));
+    const removedImages = targetItems.map((i) => i.image_url);
+
+    db.items = db.items.filter((i) => !deletedSet.has(i.id));
+    db.status_logs = db.status_logs.filter((l) => !deletedSet.has(l.item_id));
+    for (const imageUrl of removedImages) {
+      cleanupUnreferencedUpload(db.items, imageUrl);
+    }
+
+    saveDatabase(db);
+    return res.json({
+      deletedIds: parsedIds.ids,
+      deletedCount: targetItems.length,
+    });
   });
 
   app.post('/api/items/:id/status', (req, res) => {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildRoomQrValue,
   canActorAddItemsInRooms,
   canAddItemToRoom,
   canClearPersonPassword,
@@ -20,7 +21,9 @@ import {
   isValidFeedbackStatus,
   normalizeItemQuantity,
   parseScannedCode,
+  parseScannedTarget,
   validateAccountInput,
+  validateBulkItemIds,
   validateFeedbackInput,
   validateItemQuantity,
 } from './roommarkRules';
@@ -536,5 +539,48 @@ test('Feedback rules: validates submissions and restricts inbox visibility and t
   assert.equal(canManageFeedbackReport(custodianAna, guestReportOnRoomA, roomA), true);
   assert.equal(canManageFeedbackReport(custodianCarlo, guestReportOnRoomA, roomB), true);
   assert.equal(canManageFeedbackReport(superAdmin, carloOwnReport), true);
+});
+
+test('Room QR parser and bulk item ID validator handle room URLs, prefixes, and batch deletion checks', () => {
+  assert.equal(
+    buildRoomQrValue('https://roommark.app/', 'room-conf-a'),
+    'https://roommark.app/scan/room/room-conf-a',
+  );
+  assert.equal(buildRoomQrValue('', 'room-conf-a'), 'ROOM:room-conf-a');
+
+  assert.deepEqual(parseScannedTarget('https://roommark.app/scan/room/room-conf-a'), {
+    kind: 'room',
+    value: 'room-conf-a',
+  });
+  assert.deepEqual(parseScannedTarget('/scan/room/room-lab-2'), {
+    kind: 'room',
+    value: 'room-lab-2',
+  });
+  assert.deepEqual(parseScannedTarget('https://roommark.app/scan?room=room-conf-a'), {
+    kind: 'room',
+    value: 'room-conf-a',
+  });
+  assert.deepEqual(parseScannedTarget('ROOM:room-conf-a'), {
+    kind: 'room',
+    value: 'room-conf-a',
+  });
+  assert.deepEqual(parseScannedTarget('room-lab-2'), {
+    kind: 'room',
+    value: 'room-lab-2',
+  });
+  assert.deepEqual(parseScannedTarget('/scan/rm-1005'), {
+    kind: 'item',
+    value: 'RM-1005',
+  });
+  assert.equal(parseScannedTarget('   '), null);
+
+  assert.equal(validateBulkItemIds(null).valid, false);
+  assert.equal(validateBulkItemIds([]).valid, false);
+  assert.equal(validateBulkItemIds(['  ', '']).valid, false);
+  assert.equal(validateBulkItemIds([123]).valid, false);
+  assert.deepEqual(validateBulkItemIds(['item-1', ' item-2 ', 'item-1']), {
+    valid: true,
+    ids: ['item-1', 'item-2'],
+  });
 });
 

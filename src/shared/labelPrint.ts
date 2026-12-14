@@ -229,3 +229,183 @@ export function buildPrintableLabelSheetHtml({
 </body>
 </html>`;
 }
+
+export interface PrintableRoomQrOptions {
+  room: Room;
+  custodianName: string;
+  schoolYearLabel: string;
+  itemCount: number;
+  qrSvg: string;
+  scanUrl: string;
+}
+
+export function buildPrintableRoomQrHtml({
+  room,
+  custodianName,
+  schoolYearLabel,
+  itemCount,
+  qrSvg,
+  scanUrl,
+}: PrintableRoomQrOptions): string {
+  const safeSvg = qrSvg.trim().startsWith('<svg')
+    ? qrSvg
+    : `<div class="qr-fallback">${escapeHtml(room.id)}</div>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>RoomMark Room QR (${escapeHtml(room.name)})</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 16mm;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a;
+      background: #f8fafc;
+    }
+    .toolbar {
+      max-width: 520px;
+      margin: 0 auto 20px;
+      padding: 12px 16px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .toolbar-info { font-size: 13px; color: #475569; }
+    .toolbar-info strong { color: #0f172a; }
+    .print-btn {
+      appearance: none;
+      border: 0;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .poster {
+      max-width: 520px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 16px;
+      padding: 32px;
+      text-align: center;
+    }
+    .brand {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #475569;
+    }
+    h1 {
+      margin: 12px 0 4px;
+      font-size: 26px;
+      line-height: 1.2;
+      color: #0f172a;
+    }
+    .building {
+      font-size: 14px;
+      color: #475569;
+      margin-bottom: 24px;
+    }
+    .qr-box {
+      display: inline-flex;
+      padding: 16px;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      background: #ffffff;
+    }
+    .qr-box svg {
+      width: 220px;
+      height: 220px;
+      display: block;
+    }
+    .qr-fallback {
+      font-family: monospace;
+      padding: 24px;
+    }
+    .scan-cta {
+      margin-top: 20px;
+      font-size: 14px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .meta {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid #e2e8f0;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      text-align: left;
+      font-size: 12px;
+    }
+    .meta-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+    }
+    .meta-val {
+      margin-top: 4px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .url {
+      margin-top: 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #64748b;
+      word-break: break-all;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .toolbar { display: none !important; }
+      .poster { border-color: #94a3b8; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-info"><strong>RoomMark Room QR</strong> · ${escapeHtml(room.name)}</div>
+    <button type="button" class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+  <div class="poster">
+    <div class="brand">STI College Valencia · roommark</div>
+    <h1>${escapeHtml(room.name)}</h1>
+    <div class="building">${escapeHtml(room.building)}</div>
+    <div class="qr-box">${safeSvg}</div>
+    <div class="scan-cta">Scan to view all registered items in this room</div>
+    <div class="meta">
+      <div>
+        <div class="meta-label">Custodian</div>
+        <div class="meta-val">${escapeHtml(custodianName)}</div>
+      </div>
+      <div>
+        <div class="meta-label">School year</div>
+        <div class="meta-val">${escapeHtml(schoolYearLabel)}</div>
+      </div>
+      <div>
+        <div class="meta-label">Items</div>
+        <div class="meta-val">${itemCount} ${itemCount === 1 ? 'record' : 'records'}</div>
+      </div>
+    </div>
+    <div class="url">${escapeHtml(scanUrl)}</div>
+  </div>
+</body>
+</html>`;
+}

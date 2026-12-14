@@ -24,6 +24,7 @@ import {
   createSchoolYear,
   deleteFeedbackReport,
   deleteItem,
+  deleteItemsBulk,
   deletePerson,
   deleteRoom,
   fetchAuthStatus,
@@ -33,6 +34,7 @@ import {
   loginWithPassword,
   logoutSession,
   scanItemCode,
+  scanRoomCode,
   setupInitialAdmin,
   submitFeedback,
   updateFeedbackReport,
@@ -41,6 +43,7 @@ import {
   updatePerson,
   updateRoom,
   uploadItemImage,
+  type RoomSampleSummary,
 } from './api/client';
 import { ReportsView, SchoolYearsView, UsersRolesView } from './components/AdminViews';
 import { AuthView, type AuthMode } from './components/AuthView';
@@ -51,13 +54,16 @@ import { ItemDetailView } from './components/ItemDetailView';
 import {
   ChangePasswordModal,
   DeleteItemModal,
+  DeleteMultipleItemsModal,
   DeleteRoomModal,
   ItemFormModal,
   RoomFormModal,
+  RoomQrModal,
 } from './components/Modals';
 import { QrLabelsView } from './components/QrLabelsView';
 import { RoomDetailView } from './components/RoomDetailView';
 import { RoomsView } from './components/RoomsView';
+import { ScannedRoomView } from './components/ScannedRoomView';
 import { ScanView } from './components/ScanView';
 import {
   canActorAddItemsInRooms,
@@ -69,7 +75,8 @@ import {
   canManageStructure,
   canViewRoom,
   generateNextItemCode,
-  parseScannedCode,
+  normalizeItemQuantity,
+  parseScannedTarget,
 } from './shared/roommarkRules';
 import type {
   ActiveActor,
@@ -90,6 +97,7 @@ type RouteView =
   | 'inventory'
   | 'item-detail'
   | 'scan'
+  | 'scanned-room'
   | 'qr-labels'
   | 'reports'
   | 'feedback'
@@ -104,6 +112,13 @@ interface ScannedLookupResult {
   logs: StatusLog[];
 }
 
+interface ScannedRoomLookupResult {
+  room: Room;
+  schoolYear?: SchoolYear;
+  custodian?: Person;
+  items: Item[];
+}
+
 export default function App() {
   // Auth state held strictly in JS/React memory (never localStorage/sessionStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -113,6 +128,7 @@ export default function App() {
   const [publicScannerOpen, setPublicScannerOpen] = useState<boolean>(false);
   const [guestWorkspaceOpen, setGuestWorkspaceOpen] = useState<boolean>(false);
   const [sampleScanItems, setSampleScanItems] = useState<Item[]>([]);
+  const [sampleScanRooms, setSampleScanRooms] = useState<RoomSampleSummary[]>([]);
 
   const [db, setDb] = useState<RoomMarkDatabase | null>(null);
   const [loading, setLoading] = useState(true);
@@ -124,6 +140,7 @@ export default function App() {
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [scannedResult, setScannedResult] = useState<ScannedLookupResult | null>(null);
+  const [scannedRoomResult, setScannedRoomResult] = useState<ScannedRoomLookupResult | null>(null);
   const [qrLabelSelection, setQrLabelSelection] = useState<string[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -131,9 +148,11 @@ export default function App() {
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [deletingRoom, setDeletingRoom] = useState<Room | null>(null);
+  const [qrRoomModalRoom, setQrRoomModalRoom] = useState<Room | null>(null);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [deletingItem, setDeletingItem] = useState<Item | null>(null);
+  const [bulkDeletingItems, setBulkDeletingItems] = useState<Item[] | null>(null);
   const [defaultModalRoomId, setDefaultModalRoomId] = useState<string | undefined>(undefined);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [feedbackPrefill, setFeedbackPrefill] = useState<FeedbackPrefill | null>(null);
@@ -208,7 +227,7 @@ export default function App() {
       try {
         const [statusRes, samplesRes] = await Promise.all([
           fetchAuthStatus(null),
-          fetchScanSamples().catch(() => ({ samples: [] })),
+          fetchScanSamples().catch(() => ({ samples: [], roomSamples: [] as RoomSampleSummary[] })),
         ]);
         if (!mounted) return;
         setAdminSetupRequired(statusRes.adminSetupRequired);
@@ -228,15 +247,31 @@ export default function App() {
             updated_at: '',
           })),
         );
+        setSampleScanRooms(samplesRes.roomSamples || []);
 
-        // Support direct QR URL navigation like /scan/RM-1005 without sign-in
-        const pathname = window.location.pathname;
-        if (pathname.startsWith('/scan/')) {
-          const parsed = parseScannedCode(pathname);
+        // Support direct QR URL navigation like /scan/room/<id>, /scan/RM-1005, or /scan?room=<id> without sign-in
+        const rawRoute = `${window.location.pathname}${window.location.search}`;
+        if (window.location.pathname.startsWith('/scan') || window.location.search.includes('room=') || window.location.search.includes('item=')) {
+          const target = parseScannedTarget(rawRoute);
           setPublicScannerOpen(true);
-          if (parsed) {
+          if (target?.kind === 'room') {
             try {
-              const res = await scanItemCode(parsed, null);
+              const res = await scanRoomCode(target.value, null);
+              if (!mounted) return;
+              setScannedRoomResult({
+                room: res.room,
+                schoolYear: res.schoolYear,
+                custodian: res.custodian,
+                items: res.items,
+              });
+              setPreviousView('scan');
+              setView('scanned-room');
+            } catch {
+              setView('scan');
+            }
+          } else if (target?.kind === 'item') {
+            try {
+              const res = await scanItemCode(target.value, null);
               if (!mounted) return;
               setScannedResult({
                 item: res.item,
@@ -291,6 +326,9 @@ export default function App() {
     setSelectedRoomId(null);
     setSelectedItemId(null);
     setScannedResult(null);
+    setScannedRoomResult(null);
+    setQrRoomModalRoom(null);
+    setBulkDeletingItems(null);
     setPublicScannerOpen(false);
     setGuestWorkspaceOpen(false);
     setSessionFeedbackReceipts([]);
@@ -400,8 +438,25 @@ export default function App() {
     setView('item-detail');
   }
 
-  async function handleLookupCode(code: string) {
-    const res = await scanItemCode(code, authToken);
+  async function handleLookupCode(rawCode: string) {
+    const target = parseScannedTarget(rawCode);
+    if (!target) {
+      throw new Error('Please enter a valid item ID or room QR code.');
+    }
+    if (target.kind === 'room') {
+      const res = await scanRoomCode(target.value, authToken);
+      setScannedRoomResult({
+        room: res.room,
+        schoolYear: res.schoolYear,
+        custodian: res.custodian,
+        items: res.items,
+      });
+      setPreviousView(view === 'rooms' || view === 'room-detail' ? view : 'scan');
+      setView('scanned-room');
+      return;
+    }
+
+    const res = await scanItemCode(target.value, authToken);
     setScannedResult({
       item: res.item,
       room: res.room,
@@ -496,6 +551,8 @@ export default function App() {
         return selectedItem?.name || 'Item details';
       case 'scan':
         return 'Scan QR';
+      case 'scanned-room':
+        return scannedRoomResult?.room.name || 'Scanned room';
       case 'qr-labels':
         return 'QR labels';
       case 'reports':
@@ -507,7 +564,7 @@ export default function App() {
       case 'school-years':
         return 'School years';
     }
-  }, [view, selectedRoom, selectedItem]);
+  }, [view, selectedRoom, selectedItem, scannedRoomResult]);
 
   if (loading) {
     return (
@@ -566,17 +623,53 @@ export default function App() {
                 logs={scannedResult?.logs || []}
                 canManageItem={false}
                 canEditStatus={false}
-                backLabel="Back to scanner"
-                onBack={() => setView('scan')}
+                backLabel={
+                  previousView === 'scanned-room' && scannedRoomResult
+                    ? scannedRoomResult.room.name
+                    : 'Back to scanner'
+                }
+                onBack={() =>
+                  setView(
+                    previousView === 'scanned-room' && scannedRoomResult ? 'scanned-room' : 'scan',
+                  )
+                }
                 onEditItem={() => {}}
                 onPrintQrLabel={() => {}}
                 onUpdateStatus={async () => {}}
                 onRequestSignIn={() => openSignInScreen('login')}
                 onReportIssue={() => setScannerFeedbackOpen(true)}
               />
+            ) : view === 'scanned-room' && scannedRoomResult ? (
+              <ScannedRoomView
+                room={scannedRoomResult.room}
+                schoolYear={scannedRoomResult.schoolYear}
+                custodian={scannedRoomResult.custodian}
+                items={scannedRoomResult.items}
+                backLabel="Back to scanner"
+                onBack={() => setView('scan')}
+                onOpenItem={(item) => {
+                  void scanItemCode(item.code, null)
+                    .then((res) => {
+                      setScannedResult({
+                        item: res.item,
+                        room: res.room,
+                        schoolYear: res.schoolYear,
+                        custodian: res.custodian,
+                        logs: res.logs,
+                      });
+                      setSelectedItemId(res.item.id);
+                      setPreviousView('scanned-room');
+                      setView('item-detail');
+                    })
+                    .catch(() => {});
+                }}
+                onRequestSignIn={() => openSignInScreen('login')}
+                onReportProblem={() => setScannerFeedbackOpen(true)}
+              />
             ) : (
               <ScanView
                 sampleItems={sampleScanItems}
+                sampleRooms={sampleScanRooms}
                 onLookupCode={handleLookupCode}
                 onRequestSignIn={() => openSignInScreen('login')}
                 onReportFeedback={() => setScannerFeedbackOpen(true)}
@@ -587,7 +680,13 @@ export default function App() {
           {scannerFeedbackOpen && (
             <ScannerFeedbackModal
               initialItemCode={view === 'item-detail' ? selectedItem?.code : undefined}
-              initialRoomId={view === 'item-detail' ? selectedItem?.room_id : undefined}
+              initialRoomId={
+                view === 'item-detail'
+                  ? selectedItem?.room_id
+                  : view === 'scanned-room'
+                    ? scannedRoomResult?.room.id
+                    : undefined
+              }
               onClose={() => setScannerFeedbackOpen(false)}
               onSubmitFeedback={async (payload) => {
                 const res = await submitFeedback(null, {
@@ -697,10 +796,14 @@ export default function App() {
                   (id === 'rooms' &&
                     (view === 'room-detail' ||
                       (view === 'item-detail' && previousView === 'room-detail'))) ||
-                  (id === 'scan' && view === 'item-detail' && previousView === 'scan') ||
+                  (id === 'scan' &&
+                    (view === 'scanned-room' ||
+                      (view === 'item-detail' &&
+                        (previousView === 'scan' || previousView === 'scanned-room')))) ||
                   (id === 'inventory' &&
                     view === 'item-detail' &&
                     previousView !== 'scan' &&
+                    previousView !== 'scanned-room' &&
                     previousView !== 'room-detail');
                 return (
                   <button
@@ -837,7 +940,11 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto print:p-0 print:max-w-none">
+        <main
+          className={`flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto print:p-0 print:max-w-none ${
+            qrRoomModalRoom ? 'print:hidden' : ''
+          }`}
+        >
           {view === 'dashboard' && (
             <DashboardView
               actor={actor}
@@ -873,6 +980,7 @@ export default function App() {
                 canManageRoom(actor, room, schoolYearsMap.get(room.school_year_id))
               }
               onOpenRoom={openRoom}
+              onOpenRoomQr={(room) => setQrRoomModalRoom(room)}
               onOpenAddRoom={() => {
                 setEditingRoom(null);
                 setRoomModalOpen(true);
@@ -937,6 +1045,10 @@ export default function App() {
               onDeleteItem={(item) => {
                 setDeletingItem(item);
               }}
+              onDeleteSelectedItems={(itemsToDelete) => {
+                setBulkDeletingItems(itemsToDelete);
+              }}
+              onOpenRoomQr={() => setQrRoomModalRoom(selectedRoom)}
               onUpdateQuantity={async (item, nextQuantity) => {
                 if (!authToken) return;
                 await updateItem(authToken, item.id, { quantity: nextQuantity });
@@ -1017,13 +1129,17 @@ export default function App() {
                 backLabel={
                   canGoBackToRoom
                     ? itemRoom.name
-                    : previousView === 'scan'
-                      ? 'Back to scanner'
-                      : 'Back'
+                    : previousView === 'scanned-room' && scannedRoomResult
+                      ? scannedRoomResult.room.name
+                      : previousView === 'scan'
+                        ? 'Back to scanner'
+                        : 'Back'
                 }
                 onBack={() => {
                   if (canGoBackToRoom) {
                     setView('room-detail');
+                  } else if (previousView === 'scanned-room' && scannedRoomResult) {
+                    setView('scanned-room');
                   } else if (previousView === 'scan') {
                     setView('scan');
                   } else if (previousView === 'inventory') {
@@ -1092,6 +1208,12 @@ export default function App() {
                   i.code === 'RM-3001' ||
                   i.code === 'RM-6001',
               )}
+              sampleRooms={visibleRooms.slice(0, 3).map((room) => ({
+                id: room.id,
+                name: room.name,
+                building: room.building,
+                itemCount: db.items.filter((i) => i.room_id === room.id).length,
+              }))}
               onLookupCode={handleLookupCode}
               onRequestSignIn={
                 !currentUser
@@ -1100,6 +1222,49 @@ export default function App() {
               }
               onReportFeedback={() => {
                 setFeedbackPrefill({ type: 'problem' });
+                navigateTo('feedback');
+              }}
+            />
+          )}
+
+          {view === 'scanned-room' && scannedRoomResult && (
+            <ScannedRoomView
+              room={scannedRoomResult.room}
+              schoolYear={scannedRoomResult.schoolYear}
+              custodian={scannedRoomResult.custodian}
+              items={db.items.filter((i) => i.room_id === scannedRoomResult.room.id)}
+              backLabel={
+                previousView === 'rooms'
+                  ? 'All rooms'
+                  : previousView === 'room-detail'
+                    ? scannedRoomResult.room.name
+                    : 'Back to scanner'
+              }
+              onBack={() => {
+                if (previousView === 'rooms') {
+                  setView('rooms');
+                } else if (previousView === 'room-detail') {
+                  setView('room-detail');
+                } else {
+                  setView('scan');
+                }
+              }}
+              onOpenItem={(item) => {
+                setSelectedItemId(item.id);
+                setScannedResult(null);
+                setPreviousView('scanned-room');
+                setView('item-detail');
+              }}
+              onRequestSignIn={
+                !currentUser
+                  ? () => openSignInScreen(adminSetupRequired ? 'setup' : 'login')
+                  : undefined
+              }
+              onReportProblem={() => {
+                setFeedbackPrefill({
+                  type: 'problem',
+                  roomId: scannedRoomResult.room.id,
+                });
                 navigateTo('feedback');
               }}
             />
@@ -1337,6 +1502,58 @@ export default function App() {
               if (view === 'item-detail') {
                 setView(previousView === 'room-detail' && selectedRoomId ? 'room-detail' : 'inventory');
               }
+            }
+            await reloadWorkspace(authToken);
+          }}
+        />
+      )}
+
+      {/* Room QR Code Modal */}
+      {qrRoomModalRoom && (
+        <RoomQrModal
+          room={qrRoomModalRoom}
+          custodianName={personsMap.get(qrRoomModalRoom.person_in_charge_id)?.full_name || 'Unassigned'}
+          schoolYearLabel={
+            schoolYearsMap.get(qrRoomModalRoom.school_year_id)
+              ? `${schoolYearsMap.get(qrRoomModalRoom.school_year_id)!.name} · ${
+                  schoolYearsMap.get(qrRoomModalRoom.school_year_id)!.semester
+                }`
+              : activeSchoolYear.name
+          }
+          itemCount={db.items.filter((i) => i.room_id === qrRoomModalRoom.id).length}
+          totalUnits={db.items
+            .filter((i) => i.room_id === qrRoomModalRoom.id)
+            .reduce((sum, item) => sum + normalizeItemQuantity(item.quantity), 0)}
+          onClose={() => setQrRoomModalRoom(null)}
+          onPreviewScannedRoom={(roomId) => {
+            void handleLookupCode(`ROOM:${roomId}`);
+          }}
+        />
+      )}
+
+      {/* Bulk Delete Selected Room Items Modal */}
+      {bulkDeletingItems && bulkDeletingItems.length > 0 && authToken && currentUser && (
+        <DeleteMultipleItemsModal
+          items={bulkDeletingItems}
+          roomName={
+            allRoomsMap.get(bulkDeletingItems[0].room_id)?.name ||
+            selectedRoom?.name ||
+            'this room'
+          }
+          logsCount={
+            db.status_logs.filter((l) =>
+              bulkDeletingItems.some((item) => item.id === l.item_id),
+            ).length
+          }
+          onClose={() => setBulkDeletingItems(null)}
+          onConfirmDelete={async () => {
+            const ids = bulkDeletingItems.map((i) => i.id);
+            await deleteItemsBulk(authToken, ids);
+            if (selectedItemId && ids.includes(selectedItemId)) {
+              setSelectedItemId(null);
+            }
+            if (scannedResult && ids.includes(scannedResult.item.id)) {
+              setScannedResult(null);
             }
             await reloadWorkspace(authToken);
           }}

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Minus, Pencil, Plus, QrCode, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Minus, Pencil, Plus, QrCode, Search, Trash2, X } from 'lucide-react';
 import {
+  buildRoomQrValue,
   formatShortTimestamp,
   MAX_ITEM_QUANTITY,
   normalizeItemQuantity,
@@ -15,6 +16,7 @@ import {
   type StatusLog,
 } from '../shared/types';
 import { ItemThumbnail } from './ItemThumbnail';
+import { QrCodeSvg } from './QrCodeSvg';
 import { StatusBadge } from './StatusBadge';
 
 interface RoomDetailViewProps {
@@ -33,6 +35,8 @@ interface RoomDetailViewProps {
   onAddItem: () => void;
   onEditItem: (item: Item) => void;
   onDeleteItem: (item: Item) => void;
+  onDeleteSelectedItems: (items: Item[]) => void;
+  onOpenRoomQr: () => void;
   onUpdateQuantity: (item: Item, nextQuantity: number) => Promise<void>;
   onOpenItem: (itemId: string) => void;
   onGenerateQrLabels: (itemIds: string[]) => void;
@@ -54,6 +58,8 @@ export function RoomDetailView({
   onAddItem,
   onEditItem,
   onDeleteItem,
+  onDeleteSelectedItems,
+  onOpenRoomQr,
   onUpdateQuantity,
   onOpenItem,
   onGenerateQrLabels,
@@ -66,6 +72,21 @@ export function RoomDetailView({
   const [updatingQtyId, setUpdatingQtyId] = useState<string | null>(null);
 
   const itemsMap = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  const validSelectedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (itemsMap.has(id)) {
+        next.add(id);
+      }
+    }
+    return next;
+  }, [selectedIds, itemsMap]);
+
+  const selectedItemsList = useMemo(
+    () => items.filter((item) => validSelectedIds.has(item.id)),
+    [items, validSelectedIds],
+  );
+
   const totalUnits = useMemo(
     () => items.reduce((sum, item) => sum + normalizeItemQuantity(item.quantity), 0),
     [items],
@@ -92,10 +113,10 @@ export function RoomDetailView({
   }, [items, statusFilter, categoryFilter, search]);
 
   const allVisibleSelected =
-    filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.id));
+    filteredItems.length > 0 && filteredItems.every((i) => validSelectedIds.has(i.id));
 
   function toggleSelectAll() {
-    const next = new Set(selectedIds);
+    const next = new Set(validSelectedIds);
     if (allVisibleSelected) {
       for (const item of filteredItems) next.delete(item.id);
     } else {
@@ -105,7 +126,7 @@ export function RoomDetailView({
   }
 
   function toggleOne(id: string) {
-    const next = new Set(selectedIds);
+    const next = new Set(validSelectedIds);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setSelectedIds(next);
@@ -113,11 +134,16 @@ export function RoomDetailView({
 
   function handleGenerateLabels() {
     const targetIds =
-      selectedIds.size > 0
-        ? Array.from(selectedIds)
+      validSelectedIds.size > 0
+        ? Array.from(validSelectedIds)
         : filteredItems.map((i) => i.id);
     onGenerateQrLabels(targetIds);
   }
+
+  const roomQrUrl =
+    typeof window !== 'undefined'
+      ? buildRoomQrValue(window.location.origin, room.id)
+      : buildRoomQrValue('', room.id);
 
   async function handleStepQuantity(item: Item, delta: number) {
     const current = normalizeItemQuantity(item.quantity);
@@ -184,47 +210,79 @@ export function RoomDetailView({
         )}
       </div>
 
-      {/* Metadata Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 p-5 bg-white border border-slate-200 rounded-xl">
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Person-in-charge
+      {/* Metadata Strip + Room QR Card */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+        <div className="lg:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-4 p-5 bg-white border border-slate-200 rounded-xl content-center">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Person-in-charge
+            </div>
+            <div className="text-sm font-semibold text-slate-900 mt-1">
+              {custodian?.full_name || 'Unassigned'}
+            </div>
+            {canReassignCustodian && (
+              <button
+                type="button"
+                onClick={onEditRoom}
+                className="mt-1 text-xs font-medium text-blue-600 hover:underline"
+              >
+                {custodian ? 'Change custodian' : 'Assign custodian'}
+              </button>
+            )}
           </div>
-          <div className="text-sm font-semibold text-slate-900 mt-1">
-            {custodian?.full_name || 'Unassigned'}
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              School year
+            </div>
+            <div className="text-sm font-semibold text-slate-900 mt-1 tabular-nums">
+              {schoolYear.name}
+            </div>
           </div>
-          {canReassignCustodian && (
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Semester
+            </div>
+            <div className="text-sm font-semibold text-slate-900 mt-1">{schoolYear.semester}</div>
+          </div>
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Total items
+            </div>
+            <div className="text-sm font-semibold text-slate-900 mt-1 tabular-nums">
+              {totalUnits} {totalUnits === 1 ? 'unit' : 'units'} · {items.length}{' '}
+              {items.length === 1 ? 'record' : 'records'}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Room QR code
+            </div>
+            <div className="text-sm font-semibold text-slate-900 mt-1">
+              Scan for all items
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Displays {items.length} {items.length === 1 ? 'item' : 'items'} inside this room
+            </p>
             <button
               type="button"
-              onClick={onEditRoom}
-              className="mt-1 text-xs font-medium text-blue-600 hover:underline"
+              onClick={onOpenRoomQr}
+              className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline whitespace-nowrap"
             >
-              {custodian ? 'Change custodian' : 'Assign custodian'}
+              <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>View &amp; print room QR</span>
             </button>
-          )}
-        </div>
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            School year
           </div>
-          <div className="text-sm font-semibold text-slate-900 mt-1 tabular-nums">
-            {schoolYear.name}
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Semester
-          </div>
-          <div className="text-sm font-semibold text-slate-900 mt-1">{schoolYear.semester}</div>
-        </div>
-        <div>
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-            Total items
-          </div>
-          <div className="text-sm font-semibold text-slate-900 mt-1 tabular-nums">
-            {totalUnits} {totalUnits === 1 ? 'unit' : 'units'} · {items.length}{' '}
-            {items.length === 1 ? 'record' : 'records'}
-          </div>
+          <button
+            type="button"
+            onClick={onOpenRoomQr}
+            aria-label={`Open QR code for ${room.name}`}
+            className="p-2 bg-white border border-slate-200 rounded-xl hover:border-blue-400 transition-colors shrink-0"
+          >
+            <QrCodeSvg value={roomQrUrl} size={76} />
+          </button>
         </div>
       </div>
 
@@ -259,19 +317,43 @@ export function RoomDetailView({
           <div className="p-5 border-b border-slate-200 flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h2 className="text-base font-semibold text-slate-900">Room inventory</h2>
-              <button
-                type="button"
-                onClick={handleGenerateLabels}
-                disabled={items.length === 0}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <QrCode className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                <span>
-                  {selectedIds.size > 0
-                    ? `Generate QR labels (${selectedIds.size})`
-                    : 'Generate QR labels'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {validSelectedIds.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(new Set())}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Clear ({validSelectedIds.size})</span>
+                    </button>
+                    {canManageRoom && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteSelectedItems(selectedItemsList)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Delete selected ({validSelectedIds.size})</span>
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleGenerateLabels}
+                  disabled={items.length === 0}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <QrCode className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                  <span>
+                    {validSelectedIds.size > 0
+                      ? `Generate QR labels (${validSelectedIds.size})`
+                      : 'Generate QR labels'}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-col md:flex-row gap-3">
@@ -369,7 +451,7 @@ export function RoomDetailView({
                         <td className="py-3.5 pl-5 pr-2">
                           <input
                             type="checkbox"
-                            checked={selectedIds.has(item.id)}
+                            checked={validSelectedIds.has(item.id)}
                             onChange={() => toggleOne(item.id)}
                             aria-label={`Select ${item.name}`}
                             className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"

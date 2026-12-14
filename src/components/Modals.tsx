@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import { ImagePlus, Minus, Plus, Trash2, X } from 'lucide-react';
+import QRCode from 'qrcode';
+import { Check, Copy, Download, ExternalLink, ImagePlus, Minus, Plus, Printer, Trash2, X } from 'lucide-react';
+import { buildPrintableRoomQrHtml } from '../shared/labelPrint';
 import {
+  buildRoomQrValue,
   MAX_ITEM_QUANTITY,
   normalizeItemQuantity,
   validateItemQuantity,
@@ -15,6 +18,7 @@ import {
   type Room,
 } from '../shared/types';
 import { ItemThumbnail } from './ItemThumbnail';
+import { QrCodeSvg } from './QrCodeSvg';
 
 interface RoomModalProps {
   actor: ActiveActor;
@@ -968,6 +972,319 @@ export function DeleteItemModal({
             className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
           >
             {deleting ? 'Deleting...' : 'Delete item'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface DeleteMultipleItemsModalProps {
+  items: Item[];
+  roomName: string;
+  logsCount: number;
+  onClose: () => void;
+  onConfirmDelete: () => Promise<void>;
+}
+
+export function DeleteMultipleItemsModal({
+  items,
+  roomName,
+  logsCount,
+  onClose,
+  onConfirmDelete,
+}: DeleteMultipleItemsModalProps) {
+  const [error, setError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  async function handleDelete() {
+    setError('');
+    setDeleting(true);
+    try {
+      await onConfirmDelete();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete selected items.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-multiple-items-title"
+    >
+      <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 shadow-xl p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="delete-multiple-items-title" className="text-lg font-semibold text-slate-900">
+              Delete {items.length} {items.length === 1 ? 'item' : 'items'}
+            </h2>
+            <p className="text-sm text-slate-600 mt-1">
+              Are you sure you want to delete the selected{' '}
+              {items.length === 1 ? 'item' : 'items'} from{' '}
+              <span className="font-semibold text-slate-900">{roomName}</span>?
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close delete multiple items modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+          {items.slice(0, 8).map((item) => (
+            <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+              <span className="font-medium text-slate-900 truncate">{item.name}</span>
+              <span className="font-mono text-slate-500 shrink-0">{item.code}</span>
+            </div>
+          ))}
+          {items.length > 8 && (
+            <div className="px-3 py-2 text-xs text-slate-500 bg-slate-50">
+              +{items.length - 8} more selected {items.length - 8 === 1 ? 'item' : 'items'}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3.5 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg leading-relaxed">
+          This permanently removes {items.length} asset {items.length === 1 ? 'record' : 'records'}{' '}
+          and {logsCount} status history {logsCount === 1 ? 'entry' : 'entries'}. This action cannot
+          be undone.
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="p-3 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg"
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-3 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDelete()}
+            disabled={deleting}
+            className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+          >
+            {deleting
+              ? 'Deleting...'
+              : `Delete ${items.length} ${items.length === 1 ? 'item' : 'items'}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface RoomQrModalProps {
+  room: Room;
+  custodianName: string;
+  schoolYearLabel: string;
+  itemCount: number;
+  totalUnits: number;
+  onClose: () => void;
+  onPreviewScannedRoom: (roomId: string) => void;
+}
+
+export function RoomQrModal({
+  room,
+  custodianName,
+  schoolYearLabel,
+  itemCount,
+  totalUnits,
+  onClose,
+  onPreviewScannedRoom,
+}: RoomQrModalProps) {
+  const [copied, setCopied] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
+  const scanUrl =
+    typeof window !== 'undefined'
+      ? buildRoomQrValue(window.location.origin, room.id)
+      : buildRoomQrValue('', room.id);
+
+  async function handleCopyLink() {
+    setNotice('');
+    try {
+      await navigator.clipboard.writeText(scanUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setNotice(`Copy this scan link: ${scanUrl}`);
+    }
+  }
+
+  function handlePrint() {
+    setNotice('');
+    try {
+      window.print();
+    } catch {
+      setNotice('Use Download printable poster to print outside this preview frame.');
+    }
+  }
+
+  async function handleDownloadPoster() {
+    setDownloading(true);
+    setNotice('');
+    try {
+      const svg = await QRCode.toString(scanUrl, {
+        type: 'svg',
+        margin: 1,
+        width: 220,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+      const html = buildPrintableRoomQrHtml({
+        room,
+        custodianName,
+        schoolYearLabel,
+        itemCount,
+        qrSvg: svg,
+        scanUrl,
+      });
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `roommark-${room.id}-qr.html`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setNotice('Printable room QR poster downloaded. Open the HTML file in your browser to print or save as PDF.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:static print:bg-white print:p-0"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="room-qr-modal-title"
+    >
+      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl p-6 space-y-5 print:shadow-none print:border-slate-300 print:max-w-lg print:mx-auto">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">
+              STI College Valencia · Room QR
+            </div>
+            <h2 id="room-qr-modal-title" className="text-lg font-bold text-slate-900 mt-1">
+              {room.name}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">{room.building}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close room QR modal"
+            className="no-print p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center text-center p-5 bg-slate-50 border border-slate-200 rounded-xl print:bg-white">
+          <div className="p-3 bg-white border border-slate-200 rounded-xl">
+            <QrCodeSvg value={scanUrl} size={184} />
+          </div>
+          <p className="mt-3 text-xs font-medium text-slate-800">
+            Scan to display all {itemCount} {itemCount === 1 ? 'item' : 'items'} inside this room
+          </p>
+          <p className="mt-1 text-[11px] font-mono text-slate-500 break-all">{scanUrl}</p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 text-xs border-y border-slate-100 py-3">
+          <div>
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+              Custodian
+            </div>
+            <div className="font-semibold text-slate-900 mt-0.5 truncate">{custodianName}</div>
+          </div>
+          <div>
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+              School year
+            </div>
+            <div className="font-semibold text-slate-900 mt-0.5 truncate tabular-nums">
+              {schoolYearLabel}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+              Inventory
+            </div>
+            <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+              {totalUnits} {totalUnits === 1 ? 'unit' : 'units'}
+            </div>
+          </div>
+        </div>
+
+        {notice && (
+          <div className="no-print p-3 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg">
+            {notice}
+          </div>
+        )}
+
+        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleCopyLink()}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+            )}
+            <span>{copied ? 'Link copied' : 'Copy scan link'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadPoster()}
+            disabled={downloading}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+            <span>{downloading ? 'Preparing...' : 'Download poster'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+            <span>Print Room QR</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onPreviewScannedRoom(room.id);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>View room items</span>
           </button>
         </div>
       </div>

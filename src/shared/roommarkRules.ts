@@ -222,37 +222,138 @@ export function computeInventoryHealth(items: Item[]): InventoryHealthSummary {
   };
 }
 
-export function parseScannedCode(rawInput: string): string {
+export type ScannedTarget =
+  | { kind: 'room'; value: string }
+  | { kind: 'item'; value: string };
+
+export function buildRoomQrValue(origin: string, roomId: string): string {
+  const cleanRoomId = roomId.trim();
+  const cleanOrigin = origin.trim().replace(/\/$/, '');
+  return cleanOrigin
+    ? `${cleanOrigin}/scan/room/${encodeURIComponent(cleanRoomId)}`
+    : `ROOM:${cleanRoomId}`;
+}
+
+export function parseScannedTarget(rawInput: string): ScannedTarget | null {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return '';
+    return null;
   }
 
-  // Handle full URLs like https://.../scan/RM-1005 or ?item=RM-1005
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.includes('/scan/')) {
+  // Direct prefix such as ROOM:room-conf-a
+  if (/^room:/i.test(trimmed)) {
+    const id = trimmed.slice(5).trim();
+    return id ? { kind: 'room', value: id } : null;
+  }
+
+  // Handle full URLs or paths like https://.../scan/room/room-conf-a, /scan?room=room-conf-a, /scan/RM-1005
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.includes('/scan') ||
+    trimmed.includes('?room=') ||
+    trimmed.includes('?item=') ||
+    trimmed.includes('?code=')
+  ) {
     try {
       const url = trimmed.startsWith('http')
         ? new URL(trimmed)
-        : new URL(trimmed, 'https://roommark.local');
-      const queryItem = url.searchParams.get('item') || url.searchParams.get('code');
-      if (queryItem) {
-        return queryItem.trim().toUpperCase();
+        : new URL(trimmed.startsWith('/') ? trimmed : `/${trimmed}`, 'https://roommark.local');
+      const queryRoom = url.searchParams.get('room');
+      if (queryRoom && queryRoom.trim()) {
+        return { kind: 'room', value: queryRoom.trim() };
       }
+      const queryItem = url.searchParams.get('item') || url.searchParams.get('code');
+      if (queryItem && queryItem.trim()) {
+        return { kind: 'item', value: queryItem.trim().toUpperCase() };
+      }
+
       const segments = url.pathname.split('/').filter(Boolean);
       const scanIndex = segments.lastIndexOf('scan');
-      if (scanIndex !== -1 && segments[scanIndex + 1]) {
-        return decodeURIComponent(segments[scanIndex + 1]).trim().toUpperCase();
+      if (scanIndex !== -1) {
+        const nextSeg = segments[scanIndex + 1];
+        if (nextSeg && nextSeg.toLowerCase() === 'room' && segments[scanIndex + 2]) {
+          return {
+            kind: 'room',
+            value: decodeURIComponent(segments[scanIndex + 2]).trim(),
+          };
+        }
+        if (nextSeg && nextSeg.toLowerCase() !== 'room') {
+          return {
+            kind: 'item',
+            value: decodeURIComponent(nextSeg).trim().toUpperCase(),
+          };
+        }
+      }
+      const roomIndex = segments.lastIndexOf('room');
+      if (roomIndex !== -1 && segments[roomIndex + 1]) {
+        return {
+          kind: 'room',
+          value: decodeURIComponent(segments[roomIndex + 1]).trim(),
+        };
       }
       const last = segments[segments.length - 1];
-      if (last) {
-        return decodeURIComponent(last).trim().toUpperCase();
+      if (last && last.toLowerCase() !== 'scan' && last.toLowerCase() !== 'room') {
+        return {
+          kind: 'item',
+          value: decodeURIComponent(last).trim().toUpperCase(),
+        };
       }
+      return null;
     } catch {
-      // Fallback to basic extraction
+      // Fallback to raw parsing below
     }
   }
 
-  return trimmed.toUpperCase();
+  // Raw room ID such as room-conf-a or room-lab-2
+  if (/^room-/i.test(trimmed)) {
+    return { kind: 'room', value: trimmed };
+  }
+
+  return { kind: 'item', value: trimmed.toUpperCase() };
+}
+
+export function parseScannedCode(rawInput: string): string {
+  const target = parseScannedTarget(rawInput);
+  if (!target || target.kind !== 'item') {
+    return '';
+  }
+  return target.value;
+}
+
+export const MAX_BULK_DELETE_ITEMS = 500;
+
+export function validateBulkItemIds(
+  raw: unknown,
+): { valid: true; ids: string[] } | { valid: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { valid: false, error: 'A list of item IDs is required.' };
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      return { valid: false, error: 'Each selected item ID must be a valid text identifier.' };
+    }
+    const clean = entry.trim();
+    if (!clean) {
+      continue;
+    }
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      ids.push(clean);
+    }
+  }
+  if (ids.length === 0) {
+    return { valid: false, error: 'Select at least one item to delete.' };
+  }
+  if (ids.length > MAX_BULK_DELETE_ITEMS) {
+    return {
+      valid: false,
+      error: `You can delete up to ${MAX_BULK_DELETE_ITEMS} items at once.`,
+    };
+  }
+  return { valid: true, ids };
 }
 
 export function generateNextItemCode(items: Item[]): string {

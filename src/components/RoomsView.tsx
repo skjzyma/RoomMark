@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, Building2, Pencil, Plus, Search, Trash2, UserPlus } from 'lucide-react';
-import { isAttentionStatus, normalizeItemQuantity } from '../shared/roommarkRules';
+import { buildRoomQrValue, isAttentionStatus, normalizeItemQuantity } from '../shared/roommarkRules';
 import type { ActiveActor, Item, Person, Room, SchoolYear } from '../shared/types';
+import { QrCodeSvg } from './QrCodeSvg';
 
 interface RoomsViewProps {
   actor: ActiveActor;
@@ -12,6 +13,7 @@ interface RoomsViewProps {
   canManageRooms: boolean;
   canManageRoomItem: (room: Room) => boolean;
   onOpenRoom: (roomId: string) => void;
+  onOpenRoomQr: (room: Room) => void;
   onOpenAddRoom: () => void;
   onEditRoom: (room: Room) => void;
   onDeleteRoom: (room: Room) => void;
@@ -27,6 +29,7 @@ export function RoomsView({
   canManageRooms,
   canManageRoomItem,
   onOpenRoom,
+  onOpenRoomQr,
   onOpenAddRoom,
   onEditRoom,
   onDeleteRoom,
@@ -236,40 +239,62 @@ export function RoomsView({
             const custodian = personsMap.get(room.person_in_charge_id);
             const stats = roomStats.get(room.id) || { total: 0, attention: 0 };
             const canEditOrDelete = canManageRoomItem(room);
+            const roomQrValue =
+              typeof window !== 'undefined'
+                ? buildRoomQrValue(window.location.origin, room.id)
+                : buildRoomQrValue('', room.id);
 
             return (
               <div
                 key={room.id}
                 className="p-5 bg-white border border-slate-200 rounded-xl hover:border-blue-300 hover:shadow-sm transition-all flex flex-col justify-between group"
               >
-                <button
-                  type="button"
-                  onClick={() => onOpenRoom(room.id)}
-                  className="text-left w-full"
-                >
+                <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                      <Building2 className="w-4 h-4" aria-hidden="true" />
-                    </div>
-                    <span className="text-xs font-medium text-slate-500 tabular-nums">
-                      {stats.total} {stats.total === 1 ? 'item' : 'items'}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoom(room.id)}
+                      className="flex items-center gap-3 text-left min-w-0"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                        <Building2 className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                      <span className="text-xs font-medium text-slate-500 tabular-nums">
+                        {stats.total} {stats.total === 1 ? 'item' : 'items'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoomQr(room)}
+                      aria-label={`View QR code for ${room.name}`}
+                      title="Open room QR code"
+                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/40 transition-colors shrink-0"
+                    >
+                      <QrCodeSvg value={roomQrValue} size={42} />
+                    </button>
                   </div>
 
-                  <h2 className="mt-4 text-base font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
-                    {room.name}
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">{room.building}</p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenRoom(room.id)}
+                    className="text-left w-full"
+                  >
+                    <h2 className="mt-3 text-base font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                      {room.name}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">{room.building}</p>
 
-                  <div className="mt-4 pt-3 border-t border-slate-100">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                      Person-in-charge
+                    <div className="mt-4 pt-3 border-t border-slate-100">
+                      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        Person-in-charge
+                      </div>
+                      <div className="text-sm font-medium text-slate-800 mt-0.5">
+                        {custodian?.full_name || 'Unassigned'}
+                      </div>
                     </div>
-                    <div className="text-sm font-medium text-slate-800 mt-0.5">
-                      {custodian?.full_name || 'Unassigned'}
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs font-medium">
                   {stats.attention === 0 ? (

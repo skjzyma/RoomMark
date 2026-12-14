@@ -80,8 +80,16 @@ export function changeOwnPassword(
   });
 }
 
+export interface RoomSampleSummary {
+  id: string;
+  name: string;
+  building: string;
+  itemCount: number;
+}
+
 export function fetchScanSamples(): Promise<{
   samples: { id: string; code: string; name: string }[];
+  roomSamples?: RoomSampleSummary[];
 }> {
   return requestJson('/api/scan-samples', null);
 }
@@ -105,6 +113,18 @@ export function scanItemCode(
   logs: StatusLog[];
 }> {
   return requestJson(`/api/scan/${encodeURIComponent(code)}`, token);
+}
+
+export function scanRoomCode(
+  roomId: string,
+  token: string | null,
+): Promise<{
+  room: Room;
+  schoolYear?: SchoolYear;
+  custodian?: Person;
+  items: Item[];
+}> {
+  return requestJson(`/api/scan-room/${encodeURIComponent(roomId)}`, token);
 }
 
 export function createRoom(
@@ -209,6 +229,20 @@ export function deleteItem(
     token,
     {
       method: 'DELETE',
+    },
+  );
+}
+
+export function deleteItemsBulk(
+  token: string,
+  itemIds: string[],
+): Promise<{ deletedIds: string[]; deletedCount: number }> {
+  return requestJson<{ deletedIds: string[]; deletedCount: number }>(
+    '/api/items/bulk-delete',
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ item_ids: itemIds }),
     },
   );
 }
